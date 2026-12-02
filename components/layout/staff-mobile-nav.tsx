@@ -4,13 +4,27 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { LogOut, Settings } from "lucide-react";
 import { StaffNavLinks } from "@/components/layout/staff-nav-links";
+import { useIsStoreEditorRoute } from "@/components/layout/staff-sidebar-rail";
 import { useAuth } from "@/components/providers/auth-provider";
+import { StoreContextSidebar } from "@/components/stores/store-context-sidebar";
+import { useStoreEditorNavSession } from "@/components/stores/store-editor-nav-context";
 import { staffNav } from "@/lib/staff-nav-theme";
 import { cn } from "@/lib/utils";
 
 export function StaffMobileNav({ onNavigate }: { onNavigate?: () => void }) {
   const router = useRouter();
   const { signOut } = useAuth();
+  const storeRoute = useIsStoreEditorRoute();
+  const storeSession = useStoreEditorNavSession();
+
+  if (storeRoute && storeSession) {
+    return (
+      <StoreContextSidebar
+        onNavigate={onNavigate}
+        className="w-full border-r-0"
+      />
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">

@@ -26,11 +26,12 @@ export function StoreProductCardMedia({
   if (!front) {
     return (
       <div
+        data-store-card=""
         className={cn(
           "flex aspect-square items-center justify-center overflow-hidden rounded-xl bg-white text-[12px] text-[#8a8a8a]",
           className
         )}
-        style={style}
+        style={{ borderRadius: "var(--store-card-radius, 12px)", ...style }}
       >
         No image
       </div>
@@ -39,11 +40,12 @@ export function StoreProductCardMedia({
 
   return (
     <div
+      data-store-card=""
       className={cn(
         "relative aspect-square overflow-hidden rounded-xl bg-white",
         className
       )}
-      style={style}
+      style={{ borderRadius: "var(--store-card-radius, 12px)", ...style }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img

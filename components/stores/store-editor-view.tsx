@@ -2,31 +2,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
-  BarChart3,
   Check,
   Copy,
   ExternalLink,
-  FileText,
   GripVertical,
   ImagePlus,
   Layers,
-  LayoutTemplate,
-  Link2,
-  ListOrdered,
   Loader2,
-  Menu,
   Package,
   Plus,
-  Settings2,
   CreditCard,
   Tags,
-  ThumbsDown,
-  ThumbsUp,
   Trash2,
   Upload,
-  Users,
 } from "lucide-react";
 import {
   closestCenter,
@@ -51,15 +42,23 @@ import {
   useRegisterUnsavedChanges,
   useStaffUnsavedChanges,
 } from "@/components/layout/staff-unsaved-changes-provider";
+import {
+  buildStoreEditorNavTabs,
+  useStoreEditorNav,
+  type StoreEditorTab,
+} from "@/components/stores/store-editor-nav-context";
 import { StoreCollectionsPanel } from "@/components/stores/store-collections-panel";
 import { StoreAnalyticsPanel } from "@/components/stores/store-analytics-panel";
-import { StoreConvertSubmissionDialog } from "@/components/stores/store-convert-submission-dialog";
-import { StoreCustomizeBuilder } from "@/components/stores/store-customize-builder";
+import { StoreBatchProductionDialog } from "@/components/stores/store-batch-production-dialog";
 import { StoreEmployeesPanel } from "@/components/stores/store-employees-panel";
-import { StoreNavigationPanel } from "@/components/stores/store-navigation-panel";
+import { StoreOnlineSettingsPanel } from "@/components/stores/store-online-settings-panel";
+import { StoreOrdersPanel } from "@/components/stores/store-orders-panel";
+import { StoreOverviewDashboard } from "@/components/stores/store-overview-dashboard";
+import { StoreModePicker } from "@/components/stores/store-mode-picker";
 import { StorePagesPanel } from "@/components/stores/store-pages-panel";
 import { StoreProductBulkEditor } from "@/components/stores/store-product-bulk-editor";
 import { StoreProductEditor } from "@/components/stores/store-product-editor";
+import { StoreThemesOverview } from "@/components/stores/store-themes-overview";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -79,6 +78,7 @@ import {
   ensureStoreTheme,
   type ClientStoreTheme,
 } from "@/lib/client-store-theme";
+import { applyClientStoreThemePreset } from "@/lib/client-store-theme-presets";
 import {
   clientStoreModeLabel,
   clientStoreReviewPhase,
@@ -90,9 +90,12 @@ import {
   insertDuplicatedClientStoreProduct,
   isClientStoreReviewMode,
   isClientStoreShowMode,
+  deriveClientStoreOrderNumberPrefix,
+  normalizeClientStoreOrderNumberPrefix,
   normalizeClientStorePublicUrlSegments,
   normalizeClientStoreSlug,
   previewClientStoreCustomerUrl,
+  resolveClientStoreOrderNumberPrefix,
   resolveClientStoreShareUrl,
   buildClientStorePublicPathParts,
   CLIENT_STORE_PUBLIC_URL_SEGMENT_OPTIONS,
@@ -102,17 +105,13 @@ import {
   type ClientStorePublicUrlSegment,
   type ClientStoreReviewPhase,
   type ClientStoreSubmission,
-  type ClientStoreVoteSummaryRow,
 } from "@/lib/client-stores";
-import { reviewDecisionKey } from "@/lib/client-store-review";
 import { supplierProviderLabel } from "@/lib/supplier-integrations";
 import {
   dashboardCardClass,
   dashboardControlClass,
   dashboardGhostButtonClass,
   dashboardPrimaryButtonClass,
-  dashboardSectionTitleClass,
-  dashboardTaskDetailClass,
 } from "@/lib/dashboard-styles";
 import { formatCurrency, formatDate } from "@/lib/format";
 import {
@@ -121,17 +120,48 @@ import {
 } from "@/lib/production-customer-colors";
 import { cn } from "@/lib/utils";
 
-type EditorTab =
-  | "overview"
-  | "products"
-  | "collections"
-  | "pages"
-  | "navigation"
-  | "customize"
-  | "analytics"
-  | "share"
-  | "employees"
-  | "orders";
+type EditorTab = StoreEditorTab;
+
+const PRODUCT_DRAFT_STORAGE_PREFIX = "flopilot.clientStoreProductDraft.";
+
+function productDraftStorageKey(storeId: string) {
+  return `${PRODUCT_DRAFT_STORAGE_PREFIX}${storeId}`;
+}
+
+function readProductDraft(storeId: string): ClientStoreProduct | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(productDraftStorageKey(storeId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { draft?: ClientStoreProduct };
+    if (!parsed?.draft || typeof parsed.draft.id !== "string" || !parsed.draft.id) {
+      return null;
+    }
+    if (typeof parsed.draft.name !== "string") return null;
+    return parsed.draft;
+  } catch {
+    return null;
+  }
+}
+
+function writeProductDraft(storeId: string, draft: ClientStoreProduct) {
+  try {
+    sessionStorage.setItem(
+      productDraftStorageKey(storeId),
+      JSON.stringify({ productId: draft.id, draft })
+    );
+  } catch {
+    // Private mode or a full quota should not block editing.
+  }
+}
+
+function clearProductDraft(storeId: string) {
+  try {
+    sessionStorage.removeItem(productDraftStorageKey(storeId));
+  } catch {
+    // ignore
+  }
+}
 
 type StoreDraftSnapshotInput = {
   mode: ClientStoreMode;
@@ -146,7 +176,13 @@ type StoreDraftSnapshotInput = {
   opensAt: string;
   closesAt: string;
   password: string;
+  privateMode: boolean;
+  collectEmail: boolean;
+  collectPhone: boolean;
+  collectShippingAddress: boolean;
+  requireEmployeeAccess: boolean;
   orderInstructions: string;
+  orderNumberPrefix: string;
   reviewPrompt: string;
   reviewPhase: ClientStoreReviewPhase;
   showPrices: boolean;
@@ -171,7 +207,15 @@ function serializeStoreDraft(input: StoreDraftSnapshotInput): string {
     opensAt: input.opensAt,
     closesAt: input.closesAt,
     password: input.password.trim(),
+    privateMode: input.privateMode,
+    collectEmail: input.collectEmail,
+    collectPhone: input.collectPhone,
+    collectShippingAddress: input.collectShippingAddress,
+    requireEmployeeAccess: input.requireEmployeeAccess,
     orderInstructions: input.orderInstructions.trim(),
+    orderNumberPrefix: normalizeClientStoreOrderNumberPrefix(
+      input.orderNumberPrefix
+    ),
     reviewPrompt: input.reviewPrompt.trim(),
     reviewPhase: input.reviewPhase,
     showPrices: input.showPrices,
@@ -246,8 +290,11 @@ function SortablePublicUrlSegmentRow({
 }
 
 export function StoreEditorView({ storeId }: { storeId: string }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { getIdToken, profile } = useAuth();
   const { requestLeave } = useStaffUnsavedChanges();
+  const { setSession: setStoreNavSession } = useStoreEditorNav();
   const tenantSlug =
     profile?.type === "staff" || profile?.type === "portal"
       ? profile.tenant.slug
@@ -255,7 +302,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   const [store, setStore] = useState<ClientStore | null>(null);
   const [submissions, setSubmissions] = useState<ClientStoreSubmission[]>([]);
   const [tab, setTab] = useState<EditorTab>("overview");
-  const [activePageId, setActivePageId] = useState<string | null>(null);
+  const themeEditorOpen = false;
+  const initialTabApplied = useRef(false);
+  const productLocationRestored = useRef(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -265,6 +314,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   const [editingProduct, setEditingProduct] = useState<ClientStoreProduct | null>(
     null
   );
+  const [productBaseline, setProductBaseline] =
+    useState<ClientStoreProduct | null>(null);
+  const [productSession, setProductSession] = useState(0);
   const [productDirty, setProductDirty] = useState(false);
   const [productSaving, setProductSaving] = useState(false);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
@@ -276,8 +328,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     discard: () => void;
   } | null>(null);
   const [draftBaseline, setDraftBaseline] = useState("");
-  const [convertSubmission, setConvertSubmission] =
-    useState<ClientStoreSubmission | null>(null);
+  const [batchSubmissions, setBatchSubmissions] = useState<
+    ClientStoreSubmission[] | null
+  >(null);
   const [uploadingAsset, setUploadingAsset] = useState<"logo" | "hero" | null>(
     null
   );
@@ -299,7 +352,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   const [opensAt, setOpensAt] = useState("");
   const [closesAt, setClosesAt] = useState("");
   const [password, setPassword] = useState("");
+  const [privateMode, setPrivateMode] = useState(false);
+  const [collectEmail, setCollectEmail] = useState(true);
+  const [collectPhone, setCollectPhone] = useState(false);
+  const [collectShippingAddress, setCollectShippingAddress] = useState(false);
+  const [requireEmployeeAccess, setRequireEmployeeAccess] = useState(false);
   const [orderInstructions, setOrderInstructions] = useState("");
+  const [orderNumberPrefix, setOrderNumberPrefix] = useState("");
   const [reviewPrompt, setReviewPrompt] = useState("");
   const [reviewPhase, setReviewPhase] =
     useState<ClientStoreReviewPhase>("selection");
@@ -338,9 +397,21 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       const nextClosesAt = storeRes.store.closesAt?.slice(0, 16) || "";
       const nextOrderInstructions =
         storeRes.store.settings?.orderInstructions || "";
+      const nextOrderNumberPrefix = normalizeClientStoreOrderNumberPrefix(
+        storeRes.store.settings?.orderNumberPrefix
+      );
       const nextReviewPrompt = storeRes.store.settings?.reviewPrompt || "";
       const nextReviewPhase = clientStoreReviewPhase(storeRes.store);
       const nextShowPrices = storeRes.store.settings?.showPrices === true;
+      const nextPrivateMode = Boolean(
+        storeRes.store.passwordProtected || storeRes.store.hasPassword
+      );
+      const nextCollectEmail = storeRes.store.settings?.collectEmail !== false;
+      const nextCollectPhone = storeRes.store.settings?.collectPhone === true;
+      const nextCollectShippingAddress =
+        storeRes.store.settings?.collectShippingAddress === true;
+      const nextRequireEmployeeAccess =
+        storeRes.store.settings?.requireEmployeeAccess === true;
       const nextPageBackgroundColor =
         storeRes.store.settings?.pageBackgroundColor || "#ffffff";
       const nextAccent =
@@ -364,19 +435,20 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       setShareImageUrl(nextShareImageUrl);
       setOpensAt(nextOpensAt);
       setClosesAt(nextClosesAt);
+      setPassword("");
+      setPrivateMode(nextPrivateMode);
+      setCollectEmail(nextCollectEmail);
+      setCollectPhone(nextCollectPhone);
+      setCollectShippingAddress(nextCollectShippingAddress);
+      setRequireEmployeeAccess(nextRequireEmployeeAccess);
       setOrderInstructions(nextOrderInstructions);
+      setOrderNumberPrefix(nextOrderNumberPrefix);
       setReviewPrompt(nextReviewPrompt);
       setReviewPhase(nextReviewPhase);
       setShowPrices(nextShowPrices);
       setPageBackgroundColor(nextPageBackgroundColor);
       setAccentColorKey(nextAccent);
       setTheme(nextTheme);
-      setActivePageId((current) => {
-        if (current && nextTheme.pages.some((page) => page.id === current)) {
-          return current;
-        }
-        return nextTheme.pages[0]?.id || null;
-      });
       setDraftBaseline(serializeStoreDraft({
         mode: nextMode,
         name: nextName,
@@ -390,7 +462,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         opensAt: nextOpensAt,
         closesAt: nextClosesAt,
         password: "",
+        privateMode: nextPrivateMode,
+        collectEmail: nextCollectEmail,
+        collectPhone: nextCollectPhone,
+        collectShippingAddress: nextCollectShippingAddress,
+        requireEmployeeAccess: nextRequireEmployeeAccess,
         orderInstructions: nextOrderInstructions,
+        orderNumberPrefix: nextOrderNumberPrefix,
         reviewPrompt: nextReviewPrompt,
         reviewPhase: nextReviewPhase,
         showPrices: nextShowPrices,
@@ -408,6 +486,36 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (loading || !store || productLocationRestored.current) return;
+    productLocationRestored.current = true;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") !== "products") return;
+    const requested = params.get("product");
+    if (!requested) return;
+
+    const stored = readProductDraft(store.id);
+    const saved =
+      requested === "new"
+        ? null
+        : (store.products || []).find((row) => row.id === requested) || null;
+
+    if (requested === "new" || (stored && stored.id === requested) || saved) {
+      const seed =
+        requested === "new"
+          ? stored
+          : stored && stored.id === requested
+            ? stored
+            : saved;
+      setProductBaseline(saved);
+      setEditingProduct(seed);
+      setProductOpen(true);
+      setProductDirty(Boolean(seed && seed !== saved));
+      setProductSession((current) => current + 1);
+      setTab("products");
+    }
+  }, [loading, store]);
 
   useEffect(() => {
     let cancelled = false;
@@ -453,7 +561,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         opensAt,
         closesAt,
         password,
+        privateMode,
+        collectEmail,
+        collectPhone,
+        collectShippingAddress,
+        requireEmployeeAccess,
         orderInstructions,
+        orderNumberPrefix,
         reviewPrompt,
         reviewPhase,
         showPrices,
@@ -474,7 +588,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       opensAt,
       closesAt,
       password,
+      privateMode,
+      collectEmail,
+      collectPhone,
+      collectShippingAddress,
+      requireEmployeeAccess,
       orderInstructions,
+      orderNumberPrefix,
       reviewPrompt,
       reviewPhase,
       showPrices,
@@ -487,9 +607,100 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   const storeDirty =
     Boolean(store) && !loading && draftSnapshot !== draftBaseline;
 
+  const openThemeEditor = useCallback(
+    (pageId?: string) => {
+      const blocked = productOpen ? productDirty : storeDirty;
+      if (blocked) {
+        requestLeave();
+        return;
+      }
+      const params = new URLSearchParams();
+      if (typeof pageId === "string" && pageId) params.set("page", pageId);
+      const query = params.toString();
+      router.push(`/app/stores/${storeId}/theme${query ? `?${query}` : ""}`);
+    },
+    [productDirty, productOpen, requestLeave, router, storeDirty, storeId]
+  );
+
+  const closeThemeEditor = useCallback(() => {
+    router.push(`/app/stores/${storeId}?tab=themes`);
+  }, [router, storeId]);
+
+  const replaceEditorUrl = useCallback(
+    (nextTab: EditorTab, productId?: string | null) => {
+      const params = new URLSearchParams(window.location.search);
+      params.set("tab", nextTab);
+      if (productId) params.set("product", productId);
+      else params.delete("product");
+      // Collection drill-down is owned by the collections panel; parent tab
+      // navigation always returns to the collections list.
+      params.delete("collection");
+      const next = params.toString();
+      if (next === window.location.search.replace(/^\?/, "")) return;
+      router.replace(`/app/stores/${storeId}?${next}`, { scroll: false });
+    },
+    [router, storeId]
+  );
+
+  const closeProductEditor = useCallback(() => {
+    clearProductDraft(storeId);
+    setProductOpen(false);
+    setEditingProduct(null);
+    setProductBaseline(null);
+    setProductDirty(false);
+    setProductSaving(false);
+    setTab("products");
+    replaceEditorUrl("products");
+  }, [replaceEditorUrl, storeId]);
+
+  const openProductEditor = useCallback(
+    (
+      baseline: ClientStoreProduct | null,
+      seed: ClientStoreProduct | null,
+      productId: string
+    ) => {
+      setProductBaseline(baseline);
+      setEditingProduct(seed);
+      setProductOpen(true);
+      setProductDirty(Boolean(seed && seed !== baseline));
+      setProductSession((current) => current + 1);
+      setTab("products");
+      replaceEditorUrl("products", productId);
+    },
+    [replaceEditorUrl]
+  );
+
+  const rememberProductDraft = useCallback(
+    (draft: ClientStoreProduct) => {
+      writeProductDraft(storeId, draft);
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("product") === "new" && draft.id) {
+        replaceEditorUrl("products", draft.id);
+      }
+    },
+    [replaceEditorUrl, storeId]
+  );
+
   const requestTabChange = useCallback(
     (nextTab: EditorTab) => {
-      if (nextTab === tab && !productOpen) return;
+      if (nextTab === "customize") {
+        openThemeEditor();
+        return;
+      }
+      const resolved: EditorTab =
+        nextTab === "navigation" ? "online-settings" : nextTab;
+
+      if (resolved === tab && !productOpen) {
+        // Re-clicking Collections while a collection is open returns to the list
+        // (same idea as Products closing the product editor).
+        if (resolved === "collections") {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get("collection")) {
+            replaceEditorUrl("collections");
+          }
+        }
+        return;
+      }
 
       const blocked = productOpen ? productDirty : storeDirty;
       if (blocked) {
@@ -498,15 +709,66 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       }
 
       if (productOpen) {
+        clearProductDraft(storeId);
         setProductOpen(false);
         setEditingProduct(null);
+        setProductBaseline(null);
         setProductDirty(false);
         setProductSaving(false);
       }
-      setTab(nextTab);
+      setTab(resolved);
+      replaceEditorUrl(resolved);
     },
-    [tab, productOpen, productDirty, storeDirty, requestLeave]
+    [
+      tab,
+      productOpen,
+      productDirty,
+      storeDirty,
+      requestLeave,
+      openThemeEditor,
+      replaceEditorUrl,
+      storeId,
+    ]
   );
+
+  useEffect(() => {
+    if (initialTabApplied.current) return;
+    initialTabApplied.current = true;
+    const requested = searchParams.get("tab");
+    const allowed: EditorTab[] = [
+      "overview",
+      "settings",
+      "products",
+      "collections",
+      "themes",
+      "pages",
+      "online-settings",
+      "analytics",
+      "share",
+      "employees",
+      "orders",
+    ];
+    if (requested && allowed.includes(requested as EditorTab)) {
+      setTab(requested as EditorTab);
+    }
+  }, [searchParams]);
+
+  const tabs = useMemo(
+    () =>
+      buildStoreEditorNavTabs({
+        mode,
+        products: enabledProducts,
+        theme,
+        submissionsCount: submissions.length,
+      }),
+    [enabledProducts, theme, mode, submissions.length]
+  );
+
+  useEffect(() => {
+    return () => {
+      setStoreNavSession(null);
+    };
+  }, [setStoreNavSession]);
 
   const discardStoreDraft = useCallback(() => {
     if (!store) return;
@@ -524,9 +786,19 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     const nextOpensAt = store.opensAt?.slice(0, 16) || "";
     const nextClosesAt = store.closesAt?.slice(0, 16) || "";
     const nextOrderInstructions = store.settings?.orderInstructions || "";
+    const nextOrderNumberPrefix = normalizeClientStoreOrderNumberPrefix(
+      store.settings?.orderNumberPrefix
+    );
     const nextReviewPrompt = store.settings?.reviewPrompt || "";
     const nextReviewPhase = clientStoreReviewPhase(store);
     const nextShowPrices = store.settings?.showPrices === true;
+    const nextPrivateMode = Boolean(store.passwordProtected || store.hasPassword);
+    const nextCollectEmail = store.settings?.collectEmail !== false;
+    const nextCollectPhone = store.settings?.collectPhone === true;
+    const nextCollectShippingAddress =
+      store.settings?.collectShippingAddress === true;
+    const nextRequireEmployeeAccess =
+      store.settings?.requireEmployeeAccess === true;
     const nextPageBackgroundColor =
       store.settings?.pageBackgroundColor || "#ffffff";
     const nextAccent =
@@ -550,7 +822,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     setOpensAt(nextOpensAt);
     setClosesAt(nextClosesAt);
     setPassword("");
+    setPrivateMode(nextPrivateMode);
+    setCollectEmail(nextCollectEmail);
+    setCollectPhone(nextCollectPhone);
+    setCollectShippingAddress(nextCollectShippingAddress);
+    setRequireEmployeeAccess(nextRequireEmployeeAccess);
     setOrderInstructions(nextOrderInstructions);
+    setOrderNumberPrefix(nextOrderNumberPrefix);
     setReviewPrompt(nextReviewPrompt);
     setReviewPhase(nextReviewPhase);
     setShowPrices(nextShowPrices);
@@ -570,7 +848,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       opensAt: nextOpensAt,
       closesAt: nextClosesAt,
       password: "",
+      privateMode: nextPrivateMode,
+      collectEmail: nextCollectEmail,
+      collectPhone: nextCollectPhone,
+      collectShippingAddress: nextCollectShippingAddress,
+      requireEmployeeAccess: nextRequireEmployeeAccess,
       orderInstructions: nextOrderInstructions,
+      orderNumberPrefix: nextOrderNumberPrefix,
       reviewPrompt: nextReviewPrompt,
       reviewPhase: nextReviewPhase,
       showPrices: nextShowPrices,
@@ -586,6 +870,14 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     const nextSlug = normalizeClientStoreSlug(slug);
     if (!nextSlug) {
       setError("Store URL name is required.");
+      return;
+    }
+    if (
+      privateMode &&
+      !password.trim() &&
+      !(store.hasPassword || store.passwordProtected)
+    ) {
+      setError("Add a password before turning on private mode.");
       return;
     }
     const nextPublicUrlSegments =
@@ -611,18 +903,35 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         settings: {
           ...store.settings,
           orderInstructions: orderInstructions.trim() || undefined,
+          orderNumberPrefix:
+            normalizeClientStoreOrderNumberPrefix(orderNumberPrefix) || null,
           reviewPrompt: reviewPrompt.trim() || undefined,
           reviewPhase,
           showPrices,
           pageBackgroundColor: pageBackgroundColor.trim() || "#ffffff",
           publicUrlSegments: nextPublicUrlSegments,
+          collectEmail,
+          collectPhone,
+          collectShippingAddress,
+          requireEmployeeAccess,
         },
-        ...(password.trim()
-          ? { password: password.trim(), passwordProtected: true }
-          : {}),
+        ...(privateMode
+          ? password.trim()
+            ? { password: password.trim(), passwordProtected: true }
+            : { passwordProtected: true }
+          : { clearPassword: true, passwordProtected: false }),
       });
       setStore(res.store);
       setPassword("");
+      setPrivateMode(Boolean(res.store.passwordProtected || res.store.hasPassword));
+      setCollectEmail(res.store.settings?.collectEmail !== false);
+      setCollectPhone(res.store.settings?.collectPhone === true);
+      setCollectShippingAddress(
+        res.store.settings?.collectShippingAddress === true
+      );
+      setRequireEmployeeAccess(
+        res.store.settings?.requireEmployeeAccess === true
+      );
       const nextMode = (res.store.mode || "order") as ClientStoreMode;
       setMode(nextMode);
       const nextTheme = ensureStoreTheme(res.store.theme, {
@@ -647,6 +956,11 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       setOpensAt(res.store.opensAt?.slice(0, 16) || "");
       setClosesAt(res.store.closesAt?.slice(0, 16) || "");
       setOrderInstructions(res.store.settings?.orderInstructions || "");
+      setOrderNumberPrefix(
+        normalizeClientStoreOrderNumberPrefix(
+          res.store.settings?.orderNumberPrefix
+        )
+      );
       setReviewPrompt(res.store.settings?.reviewPrompt || "");
       setReviewPhase(clientStoreReviewPhase(res.store));
       setShowPrices(res.store.settings?.showPrices === true);
@@ -673,7 +987,19 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         opensAt: res.store.opensAt?.slice(0, 16) || "",
         closesAt: res.store.closesAt?.slice(0, 16) || "",
         password: "",
+        privateMode: Boolean(
+          res.store.passwordProtected || res.store.hasPassword
+        ),
+        collectEmail: res.store.settings?.collectEmail !== false,
+        collectPhone: res.store.settings?.collectPhone === true,
+        collectShippingAddress:
+          res.store.settings?.collectShippingAddress === true,
+        requireEmployeeAccess:
+          res.store.settings?.requireEmployeeAccess === true,
         orderInstructions: res.store.settings?.orderInstructions || "",
+        orderNumberPrefix: normalizeClientStoreOrderNumberPrefix(
+          res.store.settings?.orderNumberPrefix
+        ),
         reviewPrompt: res.store.settings?.reviewPrompt || "",
         reviewPhase: clientStoreReviewPhase(res.store),
         showPrices: res.store.settings?.showPrices === true,
@@ -705,10 +1031,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
             },
             onDiscard: () => {
               productActionsRef.current?.discard();
-              setProductDirty(false);
-              setProductSaving(false);
-              setProductOpen(false);
-              setEditingProduct(null);
+              closeProductEditor();
             },
           }
         : {
@@ -733,6 +1056,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       if (enabled.length === 0) {
         setError("Add at least one enabled product before publishing.");
         setTab("products");
+        replaceEditorUrl("products");
         return;
       }
       if (mode !== "review" && mode !== "show") {
@@ -742,6 +1066,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
             "Add at least one enabled product with a shopper price before publishing."
           );
           setTab("products");
+          replaceEditorUrl("products");
           return;
         }
       }
@@ -755,6 +1080,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       if (status === "published") {
         setPublishSuccess(true);
         setTab("share");
+        replaceEditorUrl("share");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update status");
@@ -787,21 +1113,18 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     }
   };
 
-  const duplicateProduct = async (productId: string) => {
+  const duplicateProduct = (productId: string) => {
     if (!store) return;
     const result = insertDuplicatedClientStoreProduct(
       store.products || [],
       productId
     );
     if (!result) return;
-    try {
-      await saveProducts(result.products);
-      setEditingProduct(result.duplicate);
-      setProductOpen(true);
-      setProductDirty(false);
-    } catch {
-      // saveProducts already surfaced the message in the editor banner.
-    }
+    // Keep the copy in the editor until Save. Writing it now left
+    // "Name (copy)" in the catalog if the merchant left first.
+    writeProductDraft(storeId, result.duplicate);
+    openProductEditor(null, result.duplicate, result.duplicate.id);
+    setProductDirty(true);
   };
 
   const sortedCatalogProducts = useMemo(
@@ -1008,6 +1331,42 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     [store, tenantSlug]
   );
 
+  useEffect(() => {
+    if (!store) {
+      setStoreNavSession(null);
+      return;
+    }
+
+    setStoreNavSession({
+      storeId: store.id,
+      name: store.name || name || "Untitled store",
+      company: store.company,
+      customerName: store.customerName,
+      logoUrl: store.logoUrl,
+      mode: store.mode || mode,
+      status: store.status,
+      tab,
+      tabs,
+      themeEditorOpen,
+      shareUrl: shareUrl || undefined,
+      requestTabChange,
+      openThemeEditor,
+      closeThemeEditor,
+    });
+  }, [
+    store,
+    name,
+    mode,
+    tab,
+    tabs,
+    themeEditorOpen,
+    shareUrl,
+    requestTabChange,
+    openThemeEditor,
+    closeThemeEditor,
+    setStoreNavSession,
+  ]);
+
   const exampleCustomerUrl = useMemo(
     () =>
       previewClientStoreCustomerUrl({
@@ -1107,183 +1466,114 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     );
   }
 
-  const tabs: {
-    id: EditorTab;
-    label: string;
-    icon: typeof Settings2;
-  }[] = [
-    { id: "overview", label: "Overview", icon: Settings2 },
-    {
-      id: "products",
-      label: `Products (${enabledProducts.length})`,
-      icon: Package,
-    },
-    {
-      id: "collections",
-      label: `Collections (${theme.collections.length})`,
-      icon: Layers,
-    },
-    { id: "pages", label: `Pages (${theme.pages.length})`, icon: FileText },
-    {
-      id: "navigation",
-      label: `Navigation (${
-        theme.navigation?.items?.length ||
-        theme.pages.filter((p) => p.enabled && p.handle !== "product").length
-      })`,
-      icon: Menu,
-    },
-    { id: "customize", label: "Customize", icon: LayoutTemplate },
-    { id: "analytics", label: "Analytics", icon: BarChart3 },
-    { id: "share", label: "Share", icon: Link2 },
-    ...(!isClientStoreReviewMode({ mode }) && !isClientStoreShowMode({ mode })
-      ? [{ id: "employees" as const, label: "Employees", icon: Users }]
-      : []),
-    ...(!isClientStoreShowMode({ mode })
-      ? [
-          {
-            id: "orders" as const,
-            label: `${isClientStoreReviewMode({ mode }) ? "Reviews" : "Orders"} (${submissions.length})`,
-            icon: ListOrdered,
-          },
-        ]
-      : []),
-  ];
-
   return (
-    <main className="flex w-full flex-1 flex-col gap-4 p-4 sm:gap-5 sm:p-6 lg:p-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <Link
-            href="/app/stores"
-            className="inline-flex items-center gap-1 text-[12px] font-medium text-[#616161] hover:text-[#303030]"
-          >
-            <ArrowLeft className="size-3.5" />
-            Client Stores
-          </Link>
-          <h1 className={cn(dashboardSectionTitleClass, "mt-2 truncate")}>
-            {store.name}
-          </h1>
-          <p className={cn(dashboardTaskDetailClass, "mt-1")}>
-            {store.company || store.customerName || "Client store"}
-            {" · "}
-            {clientStoreModeLabel(mode)} store
-            {" · "}
-            {clientStoreStatusLabel(store.status)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {store.status !== "published" ? (
-            <Button
-              type="button"
-              className={dashboardPrimaryButtonClass}
-              disabled={saving}
-              onClick={() => void setStatus("published")}
+    <main
+      className={cn(
+        "flex w-full flex-col gap-4 p-4 sm:gap-5 sm:p-6 lg:p-8",
+        // flex-1 fills the pane on normal tabs; product editor must NOT be a
+        // flex-1 child or the white card background stays viewport-tall while
+        // content spills onto the grey page under it.
+        !productOpen && !themeEditorOpen && "flex-1",
+        themeEditorOpen && "gap-0 p-0 sm:gap-0 sm:p-0 lg:p-0",
+        productOpen &&
+          !themeEditorOpen &&
+          // Space under the card so rounded corners read clearly above Powered-by.
+          "min-h-full shrink-0 gap-0 p-4 pb-6 sm:p-6 sm:pb-8 lg:p-8 lg:pb-10"
+      )}
+    >
+      {!themeEditorOpen && !productOpen ? (
+        <>
+          <div className="lg:hidden">
+            <Link
+              href="/app/stores"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#616161] hover:text-[#303030]"
             >
-              Publish
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              className={dashboardControlClass}
-              disabled={saving}
-              onClick={() => void setStatus("closed")}
-            >
-              Close store
-            </Button>
-          )}
-          {store.status === "closed" || store.status === "published" ? (
-            <Button
-              type="button"
-              className={dashboardGhostButtonClass}
-              disabled={saving}
-              onClick={() => void setStatus("draft")}
-            >
-              Revert to draft
-            </Button>
-          ) : null}
-        </div>
-      </div>
+              <ArrowLeft className="size-3.5" />
+              Client Stores
+            </Link>
+          </div>
 
-      {error ? (
+          {error ? (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-800">
+              {error}
+            </div>
+          ) : null}
+
+          {/* Desktop uses the store context sidebar; keep a compact strip on small screens. */}
+          <div className="flex gap-1 overflow-x-auto border-b border-[#ebebeb] lg:hidden">
+            {tabs.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => requestTabChange(item.id)}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors",
+                    tab === item.id
+                      ? "border-brand-primary text-[#303030]"
+                      : "border-transparent text-[#616161] hover:text-[#303030]"
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                  {item.label}
+                  {typeof item.count === "number" ? (
+                    <span className="rounded-full bg-[#ebebeb] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[#616161]">
+                      {new Intl.NumberFormat("en-US").format(item.count)}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : error ? (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-800">
           {error}
         </div>
       ) : null}
 
-      <div className="flex gap-1 overflow-x-auto border-b border-[#ebebeb]">
-        {tabs.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => requestTabChange(item.id)}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors",
-                tab === item.id
-                  ? "border-brand-primary text-[#303030]"
-                  : "border-transparent text-[#616161] hover:text-[#303030]"
-              )}
-            >
-              <Icon className="size-3.5" />
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
-
       {tab === "overview" ? (
+        <StoreOverviewDashboard
+          store={store}
+          theme={theme}
+          submissions={submissions}
+          getIdToken={getIdToken}
+          onEditTheme={() => openThemeEditor()}
+          onOpenTab={(next) => {
+            if (next === "themes") {
+              requestTabChange("themes");
+              return;
+            }
+            requestTabChange(next);
+          }}
+        />
+      ) : null}
+
+      {tab === "settings" ? (
+        <div className="space-y-4">
+          <div>
+            <h2 className="text-[22px] font-semibold tracking-tight text-[#303030]">
+              Settings
+            </h2>
+            <p className="mt-1 text-[13px] text-[#8a8a8a]">
+              Configure how this client store works — type, URL, access, and
+              lifecycle.
+            </p>
+          </div>
         <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
           <div className={cn(dashboardCardClass, "space-y-4 p-4 sm:p-5")}>
             <div>
               <Label className="text-[13px]">Store type</Label>
-              <div className="mt-1.5 grid gap-2 sm:grid-cols-3">
-                {(
-                  [
-                    {
-                      value: "order" as ClientStoreMode,
-                      title: "Order store",
-                      body: "Shoppers pick sizes and pay by card at checkout when Stripe is connected.",
-                    },
-                    {
-                      value: "review" as ClientStoreMode,
-                      title: "Review store",
-                      body: "Clients browse products for feedback — vote first, then select.",
-                    },
-                    {
-                      value: "show" as ClientStoreMode,
-                      title: "Show store",
-                      body: "Browse-only catalog. View products, colors, and pricing — no cart or votes.",
-                    },
-                  ] as const
-                ).map((option) => {
-                  const active = mode === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => {
-                        setMode(option.value);
-                        if (option.value === "show") {
-                          setShowPrices(true);
-                        }
-                      }}
-                      className={cn(
-                        "rounded-xl border px-3 py-3 text-left transition-colors",
-                        active
-                          ? "border-brand-primary/40 bg-[#f4f7ff]"
-                          : "border-[#e3e3e3] bg-white hover:border-[#c9cccf]"
-                      )}
-                    >
-                      <p className="text-[13px] font-semibold text-[#303030]">
-                        {option.title}
-                      </p>
-                      <p className="mt-1 text-[12px] leading-relaxed text-[#8a8a8a]">
-                        {option.body}
-                      </p>
-                    </button>
-                  );
-                })}
+              <div className="mt-1.5">
+                <StoreModePicker
+                  mode={mode}
+                  disabled={saving}
+                  onChange={(next) => {
+                    setMode(next);
+                    if (next === "show") setShowPrices(true);
+                  }}
+                />
               </div>
               <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
                 Changes apply when you save.
@@ -1458,135 +1748,21 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
               </p>
             </div>
 
-            <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3.5 py-3.5">
+            <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3.5 py-3">
               <p className="text-[13px] font-semibold text-[#303030]">
-                Link preview
+                Sharing and access
               </p>
               <p className="mt-1 text-[12px] leading-relaxed text-[#8a8a8a]">
-                What people see when this store link is shared in texts, Slack,
-                email, or social apps. Leave blank to use the store name.
+                Social previews, private mode, and checkout fields live under
+                Online Store → Preferences.
               </p>
-
-              <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_180px]">
-                <div className="space-y-3">
-                  <div>
-                    <Label className="text-[12px] text-[#616161]">Title</Label>
-                    <Input
-                      value={shareTitle}
-                      onChange={(e) =>
-                        setShareTitle(e.target.value.slice(0, 120))
-                      }
-                      placeholder={name.trim() || "Your store name"}
-                      className="mt-1.5 h-9 border-[#e3e3e3] bg-white text-[13px]"
-                      maxLength={120}
-                    />
-                  </div>
-                  <div>
-                    <Label className="text-[12px] text-[#616161]">
-                      Description
-                    </Label>
-                    <Textarea
-                      value={shareDescription}
-                      onChange={(e) =>
-                        setShareDescription(e.target.value.slice(0, 300))
-                      }
-                      placeholder="Review the apparel options and pick your sizes."
-                      className="mt-1.5 min-h-[72px] border-[#e3e3e3] bg-white text-[13px]"
-                      maxLength={300}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <Label className="text-[12px] text-[#616161]">Image</Label>
-                  <div className="mt-1.5 flex aspect-[1.91/1] items-center justify-center overflow-hidden rounded-lg border border-[#e3e3e3] bg-white">
-                    {uploadingShareImage ? (
-                      <Loader2 className="size-4 animate-spin text-[#8a8a8a]" />
-                    ) : shareImageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={shareImageUrl}
-                        alt=""
-                        className="size-full object-cover"
-                      />
-                    ) : (
-                      <ImagePlus className="size-5 text-[#c0c0c4]" />
-                    )}
-                  </div>
-                  <div className="mt-2 flex gap-2">
-                    <label
-                      className={cn(
-                        dashboardControlClass,
-                        "flex-1 cursor-pointer justify-center"
-                      )}
-                    >
-                      <Upload className="size-3.5" />
-                      Upload
-                      <input
-                        type="file"
-                        accept=".png,.jpg,.jpeg,.webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0] || null;
-                          e.target.value = "";
-                          if (!file) return;
-                          setUploadingShareImage(true);
-                          setError(null);
-                          void readStoreMockupDataUrl(file).then(
-                            ({ previewUrl, error: readError }) => {
-                              setUploadingShareImage(false);
-                              if (readError || !previewUrl) {
-                                setError(
-                                  readError || "Could not read that image."
-                                );
-                                return;
-                              }
-                              setShareImageUrl(previewUrl);
-                            }
-                          );
-                        }}
-                      />
-                    </label>
-                    {shareImageUrl ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="h-9 px-2.5 text-[#8a8a8a] hover:text-red-700"
-                        onClick={() => setShareImageUrl("")}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 overflow-hidden rounded-xl border border-[#e3e3e3] bg-white shadow-sm">
-                {shareImageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={shareImageUrl}
-                    alt=""
-                    className="aspect-[1.91/1] w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex aspect-[1.91/1] w-full items-center justify-center bg-[#f1f1f2] text-[11px] text-[#8a8a8a]">
-                    Preview image
-                  </div>
-                )}
-                <div className="space-y-0.5 px-3 py-2.5">
-                  <p className="truncate text-[11px] uppercase tracking-wide text-[#8a8a8a]">
-                    flopilot.io
-                  </p>
-                  <p className="truncate text-[13px] font-semibold text-[#121a2e]">
-                    {shareTitle.trim() || name.trim() || "Client store"}
-                  </p>
-                  <p className="line-clamp-2 text-[12px] leading-relaxed text-[#616161]">
-                    {shareDescription.trim() ||
-                      "Order branded apparel from your print shop."}
-                  </p>
-                </div>
-              </div>
+              <Button
+                type="button"
+                className={cn(dashboardControlClass, "mt-3")}
+                onClick={() => requestTabChange("online-settings")}
+              >
+                Open Preferences
+              </Button>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -1614,7 +1790,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 {isClientStoreReviewMode({ mode })
                   ? "Review instructions"
                   : isClientStoreShowMode({ mode })
-                    ? "Catalog note"
+                    ? "Promo note"
                     : "Order instructions"}
               </Label>
               <Textarea
@@ -1624,12 +1800,48 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                   isClientStoreReviewMode({ mode })
                     ? "Shown near submit — deadlines, who to include, etc."
                     : isClientStoreShowMode({ mode })
-                      ? "Optional note for browsers — lead times, contact, etc."
+                      ? "Optional note for the promo site — lead times, contact, etc."
                       : "Shown at checkout — pickup notes, deadlines, etc."
                 }
                 className="mt-1.5 min-h-[80px] border-[#e3e3e3] text-[13px]"
               />
             </div>
+            {!isClientStoreShowMode({ mode }) ? (
+              <div>
+                <Label className="text-[13px]">Order number prefix</Label>
+                <Input
+                  value={orderNumberPrefix}
+                  onChange={(e) =>
+                    setOrderNumberPrefix(
+                      normalizeClientStoreOrderNumberPrefix(e.target.value)
+                    )
+                  }
+                  placeholder={deriveClientStoreOrderNumberPrefix(name)}
+                  maxLength={8}
+                  className="mt-1.5 h-9 border-[#e3e3e3] font-mono text-[13px] uppercase tracking-wide"
+                />
+                <p className="mt-1.5 text-[12px] leading-relaxed text-[#8a8a8a]">
+                  New store orders use{" "}
+                  <span className="font-medium text-[#303030]">
+                    {resolveClientStoreOrderNumberPrefix({
+                      name,
+                      settings: { orderNumberPrefix },
+                    })}
+                    -1
+                  </span>
+                  ,{" "}
+                  <span className="font-medium text-[#303030]">
+                    {resolveClientStoreOrderNumberPrefix({
+                      name,
+                      settings: { orderNumberPrefix },
+                    })}
+                    -2
+                  </span>
+                  , and so on. Leave blank to use the store name initials (
+                  {deriveClientStoreOrderNumberPrefix(name)}).
+                </p>
+              </div>
+            ) : null}
             {isClientStoreShowMode({ mode }) ? (
               <label className="flex items-start gap-2.5 rounded-lg border border-[#ebebeb] bg-[#fafafa] px-3 py-2.5">
                 <input
@@ -1763,38 +1975,79 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 </div>
               </>
             ) : null}
-            <div>
-              <Label className="text-[13px]">Store password (optional)</Label>
-              <Input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={
-                  store.hasPassword
-                    ? "Leave blank to keep current password"
-                    : "Optional access password"
-                }
-                className="mt-1.5 h-9 border-[#e3e3e3] text-[13px]"
-              />
-            </div>
           </div>
 
           <div className="space-y-4">
             <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
               <p className="text-[13px] font-semibold text-[#303030]">
-                Storefront look
+                Online Store
               </p>
               <p className="mt-1 text-[12px] text-[#8a8a8a]">
-                Logo, colors, hero image, and storefront copy live on the
-                Customize tab.
+                Preview themes, edit the storefront, manage pages, and set
+                preferences under Sales channels → Online Store.
               </p>
-              <Button
-                type="button"
-                className={cn(dashboardControlClass, "mt-4")}
-                onClick={() => requestTabChange("customize")}
-              >
-                Open Customize
-              </Button>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  className={dashboardControlClass}
+                  onClick={() => requestTabChange("themes")}
+                >
+                  View themes
+                </Button>
+                <Button
+                  type="button"
+                  className={dashboardPrimaryButtonClass}
+                  onClick={() => openThemeEditor()}
+                >
+                  Edit theme
+                </Button>
+              </div>
+            </div>
+            <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+              <p className="text-[13px] font-semibold text-[#303030]">
+                Store status
+              </p>
+              <p className="mt-1 text-[12px] text-[#8a8a8a]">
+                {store.company || store.customerName || "Client store"}
+                {" · "}
+                {clientStoreModeLabel(mode)} store
+                {" · "}
+                Currently{" "}
+                <span className="font-medium text-[#303030]">
+                  {clientStoreStatusLabel(store.status)}
+                </span>
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {store.status !== "published" ? (
+                  <Button
+                    type="button"
+                    className={dashboardPrimaryButtonClass}
+                    disabled={saving}
+                    onClick={() => void setStatus("published")}
+                  >
+                    Publish
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    className={dashboardControlClass}
+                    disabled={saving}
+                    onClick={() => void setStatus("closed")}
+                  >
+                    Close store
+                  </Button>
+                )}
+                {store.status === "closed" || store.status === "published" ? (
+                  <Button
+                    type="button"
+                    className={dashboardGhostButtonClass}
+                    disabled={saving}
+                    onClick={() => void setStatus("draft")}
+                  >
+                    Revert to draft
+                  </Button>
+                ) : null}
+              </div>
             </div>
             <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
               <p className="text-[13px] font-semibold text-[#303030]">Danger zone</p>
@@ -1810,6 +2063,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
             </div>
           </div>
         </div>
+        </div>
       ) : null}
 
       {tab === "analytics" ? (
@@ -1819,8 +2073,14 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       {tab === "products" ? (
         productOpen ? (
           <StoreProductEditor
-            key={editingProduct?.id ?? "new-product"}
-            product={editingProduct}
+            key={productSession || editingProduct?.id || "new-product"}
+            product={productBaseline}
+            initialDraft={
+              editingProduct && editingProduct !== productBaseline
+                ? editingProduct
+                : null
+            }
+            sessionKey={productSession}
             collections={theme.collections || []}
             onOpenCollections={() => {
               requestTabChange("collections");
@@ -1830,14 +2090,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 requestLeave();
                 return;
               }
-              setProductOpen(false);
-              setEditingProduct(null);
-              setProductDirty(false);
+              closeProductEditor();
             }}
             onLeaveBlocked={() => {
               requestLeave();
             }}
             onDirtyChange={setProductDirty}
+            onDraftChange={rememberProductDraft}
             onSavingChange={setProductSaving}
             onBindUnsavedActions={(actions) => {
               productActionsRef.current = actions;
@@ -1848,23 +2107,23 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
               if (index >= 0) products[index] = product;
               else products.push(product);
               await saveProducts(products);
-              setProductOpen(false);
-              setEditingProduct(null);
-              setProductDirty(false);
+              closeProductEditor();
             }}
             onDuplicate={
-              editingProduct
+              editingProduct &&
+              (store.products || []).some((row) => row.id === editingProduct.id)
                 ? async () => {
                     if (productDirty) {
                       requestLeave();
                       return;
                     }
-                    await duplicateProduct(editingProduct.id);
+                    duplicateProduct(editingProduct.id);
                   }
                 : undefined
             }
             onDelete={
-              editingProduct
+              editingProduct &&
+              (store.products || []).some((row) => row.id === editingProduct.id)
                 ? async () => {
                     if (
                       !window.confirm(
@@ -1877,9 +2136,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                       (row) => row.id !== editingProduct.id
                     );
                     await saveProducts(products);
-                    setProductOpen(false);
-                    setEditingProduct(null);
-                    setProductDirty(false);
+                    closeProductEditor();
                   }
                 : undefined
             }
@@ -1901,8 +2158,8 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 type="button"
                 className={dashboardPrimaryButtonClass}
                 onClick={() => {
-                  setEditingProduct(null);
-                  setProductOpen(true);
+                  clearProductDraft(storeId);
+                  openProductEditor(null, null, "new");
                 }}
               >
                 <Plus className="size-4" />
@@ -2092,8 +2349,8 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                           <tr
                             key={product.id}
                             onClick={() => {
-                              setEditingProduct(product);
-                              setProductOpen(true);
+                              clearProductDraft(storeId);
+                              openProductEditor(product, product, product.id);
                             }}
                             className={cn(
                               "cursor-pointer bg-white transition-colors hover:bg-[#fafafa]",
@@ -2280,147 +2537,86 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           onSave={() => void saveCustomize()}
           saving={saving}
           showSave={false}
+          storeId={store.id}
         />
       ) : null}
 
-      {tab === "pages" ? (
+      {!themeEditorOpen && tab === "themes" ? (
+        <StoreThemesOverview
+          store={store}
+          theme={theme}
+          pageBackgroundColor={pageBackgroundColor}
+          accentColorKey={accentColorKey}
+          tenantSlug={tenantSlug}
+          onEditTheme={() => openThemeEditor()}
+          onApplyPreset={(presetId) => {
+            const applied = applyClientStoreThemePreset(theme, presetId, {
+              name,
+              headline,
+              description,
+              heroImageUrl: store.heroImageUrl,
+            });
+            if (!applied) return;
+            setTheme(applied.theme);
+            setPageBackgroundColor(applied.pageBackgroundColor);
+            setAccentColorKey(applied.accentColorKey);
+          }}
+        />
+      ) : null}
+
+      {!themeEditorOpen && tab === "pages" ? (
         <StorePagesPanel
           theme={theme}
           onThemeChange={setTheme}
-          onCustomizePage={(pageId) => {
-            if (storeDirty) {
-              requestLeave();
-              return;
-            }
-            setActivePageId(pageId);
-            setTab("customize");
-          }}
+          onCustomizePage={(pageId) => openThemeEditor(pageId)}
           onSave={() => void saveCustomize()}
           saving={saving}
           showSave={false}
         />
       ) : null}
 
-      {tab === "navigation" ? (
-        <StoreNavigationPanel
+      {!themeEditorOpen && tab === "online-settings" ? (
+        <StoreOnlineSettingsPanel
           theme={theme}
           storeName={store.name}
           logoUrl={store.logoUrl}
+          shareTitle={shareTitle}
+          shareDescription={shareDescription}
+          shareImageUrl={shareImageUrl}
+          uploadingShareImage={uploadingShareImage}
+          privateMode={privateMode}
+          hasPassword={Boolean(store.hasPassword || store.passwordProtected)}
+          password={password}
+          collectEmail={collectEmail}
+          collectPhone={collectPhone}
+          collectShippingAddress={collectShippingAddress}
+          requireEmployeeAccess={requireEmployeeAccess}
           onThemeChange={setTheme}
-          onSave={() => void saveCustomize()}
-          saving={saving}
-          showSave={false}
-        />
-      ) : null}
-
-      {tab === "customize" ? (
-        <StoreCustomizeBuilder
-          store={store}
-          theme={theme}
-          onThemeChange={setTheme}
-          activePageId={activePageId}
-          onActivePageChange={setActivePageId}
-          accentColorKey={accentColorKey}
-          onAccentChange={setAccentColorKey}
-          headline={headline}
-          description={description}
-          onHeadlineChange={setHeadline}
-          onDescriptionChange={setDescription}
-          pageBackgroundColor={pageBackgroundColor}
-          onPageBackgroundColorChange={setPageBackgroundColor}
-          onSave={saveCustomize}
-          showSave={false}
-          onUploadLogo={(file) => void handleAssetUpload("logo", file)}
-          onUploadHero={(file) => {
-            void handleAssetUpload("hero", file);
-            if (file) {
-              void readStoreMockupDataUrl(file).then(({ previewUrl }) => {
-                if (!previewUrl) return;
-                setTheme((current) => {
-                  const home =
-                    current.pages.find((page) => page.handle === "home") ||
-                    current.pages[0];
-                  if (!home) return current;
-                  return {
-                    ...current,
-                    pages: current.pages.map((page) =>
-                      page.id === home.id
-                        ? {
-                            ...page,
-                            sections: page.sections.map((section) =>
-                              section.type === "hero"
-                                ? {
-                                    ...section,
-                                    settings: {
-                                      ...section.settings,
-                                      imageUrl: previewUrl,
-                                    },
-                                  }
-                                : section
-                            ),
-                          }
-                        : page
-                    ),
-                    sections: home.sections.map((section) =>
-                      section.type === "hero"
-                        ? {
-                            ...section,
-                            settings: {
-                              ...section.settings,
-                              imageUrl: previewUrl,
-                            },
-                          }
-                        : section
-                    ),
-                  };
-                });
-              });
-            }
+          onShareTitleChange={setShareTitle}
+          onShareDescriptionChange={setShareDescription}
+          onShareImageChange={setShareImageUrl}
+          onUploadShareImage={(file) => {
+            if (!file) return;
+            setUploadingShareImage(true);
+            setError(null);
+            void readStoreMockupDataUrl(file).then(
+              ({ previewUrl, error: readError }) => {
+                setUploadingShareImage(false);
+                if (readError || !previewUrl) {
+                  setError(readError || "Could not read that image.");
+                  return;
+                }
+                setShareImageUrl(previewUrl);
+              }
+            );
           }}
-          onClearLogo={() => void clearAsset("logo")}
-          onClearHero={() => {
-            void clearAsset("hero");
-            setTheme((current) => {
-              const home =
-                current.pages.find((page) => page.handle === "home") ||
-                current.pages[0];
-              if (!home) return current;
-              return {
-                ...current,
-                pages: current.pages.map((page) =>
-                  page.id === home.id
-                    ? {
-                        ...page,
-                        sections: page.sections.map((section) =>
-                          section.type === "hero"
-                            ? {
-                                ...section,
-                                settings: {
-                                  ...section.settings,
-                                  imageUrl: undefined,
-                                },
-                              }
-                            : section
-                        ),
-                      }
-                    : page
-                ),
-                sections: home.sections.map((section) =>
-                  section.type === "hero"
-                    ? {
-                        ...section,
-                        settings: {
-                          ...section.settings,
-                          imageUrl: undefined,
-                        },
-                      }
-                    : section
-                ),
-              };
-            });
-          }}
-          saving={saving}
-          uploadingAsset={uploadingAsset}
+          onClearShareImage={() => setShareImageUrl("")}
+          onPrivateModeChange={setPrivateMode}
+          onPasswordChange={setPassword}
+          onCollectEmailChange={setCollectEmail}
+          onCollectPhoneChange={setCollectPhone}
+          onCollectShippingAddressChange={setCollectShippingAddress}
+          onRequireEmployeeAccessChange={setRequireEmployeeAccess}
         />
       ) : null}
 
@@ -2555,270 +2751,38 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       ) : null}
 
       {tab === "orders" && !isClientStoreShowMode({ mode }) ? (
-        <div className="space-y-4">
-          {isClientStoreReviewMode({ mode }) ? (
-            <div className={cn(dashboardCardClass, "overflow-hidden")}>
-              <div className="border-b border-[#ebebeb] px-4 py-3 sm:px-5">
-                <p className="text-[14px] font-semibold text-[#303030]">
-                  Team votes
-                </p>
-                <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-                  Live thumbs from everyone who opened the share link
-                  {clientStoreReviewPhase(store) === "voting"
-                    ? " · store is in Voting mode"
-                    : " · store is in Selection mode (votes stay visible)"}
-                  .
-                </p>
-              </div>
-              {(store.voteSummary || []).length === 0 ? (
-                <div className="px-4 py-10 text-center text-[13px] text-[#8a8a8a] sm:px-5">
-                  No votes yet. Share the link internally to start collecting
-                  thumbs.
-                </div>
-              ) : (
-                <ul className="divide-y divide-[#ebebeb]">
-                  {[...(store.voteSummary || [])]
-                    .sort((a, b) => b.up + b.down - (a.up + a.down) || b.up - a.up)
-                    .map((row: ClientStoreVoteSummaryRow) => {
-                      const product = (store.products || []).find(
-                        (p) => p.id === row.productId
-                      );
-                      return (
-                        <li
-                          key={row.key || reviewDecisionKey(row.productId, row.color)}
-                          className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-[13px] font-medium text-[#303030]">
-                              {product?.name || row.productId}
-                              {row.color ? (
-                                <span className="font-normal text-[#8a8a8a]">
-                                  {" "}
-                                  · {row.color}
-                                </span>
-                              ) : null}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-3 text-[12px] font-semibold tabular-nums">
-                            <span className="inline-flex items-center gap-1 text-emerald-700">
-                              <ThumbsUp className="size-3.5" />
-                              {row.up}
-                            </span>
-                            <span className="inline-flex items-center gap-1 text-[#8a8a8a]">
-                              <ThumbsDown className="size-3.5" />
-                              {row.down}
-                            </span>
-                          </div>
-                        </li>
-                      );
-                    })}
-                </ul>
-              )}
-            </div>
-          ) : null}
-
-        <div className={cn(dashboardCardClass, "overflow-hidden")}>
-          {submissions.length === 0 ? (
-            <div className="px-6 py-14 text-center">
-              <p className="text-[15px] font-semibold text-[#303030]">
-                {isClientStoreReviewMode(store)
-                  ? "No selection reviews yet"
-                  : "No store orders yet"}
-              </p>
-              <p className="mt-1 text-[13px] text-[#616161]">
-                {isClientStoreReviewMode(store)
-                  ? clientStoreReviewPhase(store) === "voting"
-                    ? "Include / pass submissions appear here after you switch the store to Selection mode."
-                    : "When clients mark products as include or pass, their responses show up here."
-                  : "When shoppers submit sizes and contact info, they’ll show up here for review before you create a sales order."}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#ebebeb]">
-              {submissions.map((submission) => {
-                const isConverted = Boolean(submission.orderId);
-                const isReview =
-                  submission.kind === "review" ||
-                  isClientStoreReviewMode(store);
-                return (
-                  <div key={submission.id} className="px-4 py-4 sm:px-5">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-[13px] font-semibold text-[#303030]">
-                            {submission.shopper.name}
-                          </p>
-                          {isConverted ? (
-                            <span className="inline-flex rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
-                              Converted
-                            </span>
-                          ) : submission.status === "cancelled" ? (
-                            <span className="inline-flex rounded-md bg-[#f1f1f1] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#616161]">
-                              Cancelled
-                            </span>
-                          ) : submission.status === "awaiting_payment" ? (
-                            <span className="inline-flex rounded-md bg-[#fff8eb] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#8a6116]">
-                              Awaiting payment
-                            </span>
-                          ) : submission.payment?.status === "paid" ? (
-                            <span className="inline-flex rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
-                              Paid
-                            </span>
-                          ) : submission.status === "reviewed" ? (
-                            <span className="inline-flex rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
-                              Reviewed
-                            </span>
-                          ) : (
-                            <span className="inline-flex rounded-md bg-[#eef3fb] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#2c6ecb]">
-                              New
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-                          {[submission.shopper.email, submission.shopper.phone]
-                            .filter(Boolean)
-                            .join(" · ") || "No contact"}
-                          {" · "}
-                          {formatDate(submission.createdAt)}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {isReview ? (
-                          <span className="text-[13px] font-semibold tabular-nums text-[#303030]">
-                            {submission.includedCount ?? 0} include ·{" "}
-                            {submission.excludedCount ?? 0} pass
-                          </span>
-                        ) : (
-                          <span className="text-[13px] font-semibold tabular-nums text-[#303030]">
-                            {formatCurrency(submission.subtotal)}
-                          </span>
-                        )}
-                        {isConverted ? (
-                          <Link
-                            href={`/app/orders/${submission.orderId}`}
-                            className="inline-flex h-8 items-center gap-1 rounded-md border border-[#c4d7f2] bg-[#f4f7fd] px-2.5 text-[12px] font-medium text-[#2c6ecb] hover:bg-[#eaf1fb]"
-                          >
-                            {submission.orderNumber || "Open order"}
-                            <ExternalLink className="size-3" />
-                          </Link>
-                        ) : submission.status !== "cancelled" ? (
-                          <>
-                            <select
-                              className="h-8 rounded-md border border-[#e3e3e3] bg-white px-2 text-[12px]"
-                              value={
-                                submission.status === "reviewed"
-                                  ? "reviewed"
-                                  : "new"
-                              }
-                              onChange={(e) => {
-                                void (async () => {
-                                  const token = await getIdToken();
-                                  if (!token) return;
-                                  const res = await updateClientStoreSubmission(
-                                    token,
-                                    submission.id,
-                                    e.target
-                                      .value as ClientStoreSubmission["status"]
-                                  );
-                                  setSubmissions((prev) =>
-                                    prev.map((row) =>
-                                      row.id === submission.id
-                                        ? res.submission
-                                        : row
-                                    )
-                                  );
-                                })();
-                              }}
-                            >
-                              <option value="new">New</option>
-                              <option value="reviewed">Reviewed</option>
-                              <option value="cancelled">Cancel</option>
-                            </select>
-                            {!isReview ? (
-                              <Button
-                                type="button"
-                                className={cn(
-                                  dashboardPrimaryButtonClass,
-                                  "h-8 px-3 text-[12px]"
-                                )}
-                                onClick={() => setConvertSubmission(submission)}
-                              >
-                                Create order
-                              </Button>
-                            ) : null}
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                    {isReview ? (
-                      <ul className="mt-3 space-y-1.5">
-                        {(submission.decisions || []).map((row) => (
-                          <li
-                            key={`${submission.id}-${row.productId}`}
-                            className="flex items-start justify-between gap-3 text-[12px] text-[#616161]"
-                          >
-                            <span className="min-w-0">
-                              <span
-                                className={cn(
-                                  "mr-2 inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
-                                  row.decision === "included"
-                                    ? "bg-emerald-50 text-emerald-700"
-                                    : "bg-[#f1f1f1] text-[#616161]"
-                                )}
-                              >
-                                {row.decision === "included" ? "Include" : "Pass"}
-                              </span>
-                              {row.productName}
-                              {row.color ? ` · ${row.color}` : ""}
-                              {row.note ? (
-                                <span className="mt-0.5 block text-[#8a8a8a]">
-                                  Note: {row.note}
-                                </span>
-                              ) : null}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <ul className="mt-3 space-y-1">
-                        {submission.items.map((item, index) => (
-                          <li
-                            key={`${submission.id}-${index}`}
-                            className="text-[12px] text-[#616161]"
-                          >
-                            {item.qty}× {item.productName}
-                            {item.color ? ` · ${item.color}` : ""} · {item.size}{" "}
-                            · {formatCurrency(item.lineTotal)}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {submission.shopper.notes ? (
-                      <p className="mt-2 text-[12px] text-[#8a8a8a]">
-                        Note: {submission.shopper.notes}
-                      </p>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-        </div>
+        <StoreOrdersPanel
+          store={store}
+          submissions={submissions}
+          onUpdateStatus={async (submissionId, status) => {
+            const token = await getIdToken();
+            if (!token) return;
+            const res = await updateClientStoreSubmission(
+              token,
+              submissionId,
+              status
+            );
+            setSubmissions((prev) =>
+              prev.map((row) =>
+                row.id === submissionId ? res.submission : row
+              )
+            );
+          }}
+          onBatchForProduction={(rows) => setBatchSubmissions(rows)}
+        />
       ) : null}
 
-      <StoreConvertSubmissionDialog
-        open={Boolean(convertSubmission)}
+      <StoreBatchProductionDialog
+        open={Boolean(batchSubmissions?.length)}
         onOpenChange={(open) => {
-          if (!open) setConvertSubmission(null);
+          if (!open) setBatchSubmissions(null);
         }}
-        submission={convertSubmission}
-        customerId={store?.customerId || ""}
-        onConverted={({ submission }) => {
-          setSubmissions((prev) =>
-            prev.map((row) => (row.id === submission.id ? submission : row))
-          );
-          setConvertSubmission(null);
+        submissions={batchSubmissions || []}
+        onBatched={({ submissions: nextRows }) => {
+          setSubmissions((prev) => {
+            const byId = new Map(nextRows.map((row) => [row.id, row]));
+            return prev.map((row) => byId.get(row.id) || row);
+          });
         }}
       />
 

@@ -82,7 +82,7 @@ export function StorePagesPanel({
         <div>
           <p className="text-[14px] font-semibold text-[#121a2e]">Pages</p>
           <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-            Manage storefront pages, then open Customize to edit their layout.
+            Manage storefront pages, then open the theme editor to edit their layout.
           </p>
         </div>
         {showSave ? (
@@ -220,7 +220,7 @@ export function StorePagesPanel({
                     onClick={() => onCustomizePage(selected.id)}
                   >
                     <Pencil className="size-3.5" />
-                    Customize page
+                    Edit in theme editor
                   </Button>
                 </div>
               </div>
@@ -270,7 +270,7 @@ export function StorePagesPanel({
                   {selected.sections.length === 1 ? "" : "s"} on this page
                 </p>
                 <p className="mt-1 text-[12px] text-[#8a8a8a]">
-                  Use Customize to add widgets, reorder sections, and edit
+                  Use the theme editor to add widgets, reorder sections, and edit
                   styles for this page.
                 </p>
               </div>

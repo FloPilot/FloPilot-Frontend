@@ -48,9 +48,12 @@ import {
   ensureStoreTheme,
   resolveCollectionProducts,
   resolveNavItemAction,
+  themeDesignClassName,
+  themeDesignStyle,
   type ClientStoreNavItem,
   type StoreNavAction,
 } from "@/lib/client-store-theme";
+import { storeThemeFontClassName } from "@/lib/store-theme-fonts";
 import type {
   ClientStoreColorVariant,
   ClientStoreReviewDecision,
@@ -1096,7 +1099,17 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
   );
 
   return (
-    <div className="flex h-dvh max-h-dvh flex-col overflow-hidden bg-white">
+    <div
+      className={cn(
+        "flex h-dvh max-h-dvh flex-col overflow-hidden",
+        storeThemeFontClassName,
+        themeDesignClassName(theme.design)
+      )}
+      style={{
+        ...themeDesignStyle(theme.design),
+        background: store.settings?.pageBackgroundColor || "#ffffff",
+      }}
+    >
       <StoreHeader
         store={store}
         theme={theme}
@@ -1120,7 +1133,7 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
 
         {selected ? (
           <div>
-            <div className="mx-auto max-w-[1200px] px-4 pt-6 sm:px-6 sm:pt-8">
+            <div className="mx-auto max-w-[var(--store-content-max,1200px)] px-4 pt-6 sm:px-6 sm:pt-8">
               <button
                 type="button"
                 onClick={() => selectProduct(null)}
@@ -1155,7 +1168,7 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
             />
           </div>
         ) : activeCollection ? (
-          <main className="mx-auto max-w-[1200px] px-4 py-8 pb-36 sm:px-6 sm:py-10">
+          <main className="mx-auto max-w-[var(--store-content-max,1200px)] px-4 py-8 pb-36 sm:px-6 sm:py-10">
             <button
               type="button"
               onClick={() => setActiveCollectionId(null)}

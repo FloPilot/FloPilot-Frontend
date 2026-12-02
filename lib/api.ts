@@ -2763,6 +2763,8 @@ export async function createClientStore(
     mode?: import("@/lib/client-stores").ClientStoreMode;
     headline?: string;
     description?: string;
+    accentColorKey?: string | null;
+    theme?: import("@/lib/client-store-theme").ClientStoreTheme;
     opensAt?: string | null;
     closesAt?: string | null;
     password?: string;
@@ -2836,6 +2838,18 @@ export async function listClientStoreSubmissions(
   });
 }
 
+export async function getClientStoreSubmission(
+  token: string,
+  submissionId: string
+) {
+  return callApi<{
+    submission: import("@/lib/client-stores").ClientStoreSubmission;
+  }>("getClientStoreSubmission", {
+    token,
+    query: { submissionId },
+  });
+}
+
 export async function updateClientStoreSubmission(
   token: string,
   submissionId: string,
@@ -2847,6 +2861,45 @@ export async function updateClientStoreSubmission(
     method: "POST",
     token,
     body: { submissionId, status },
+  });
+}
+
+export async function addClientStoreSubmissionNote(
+  token: string,
+  submissionId: string,
+  note: string
+) {
+  return callApi<{
+    submission: import("@/lib/client-stores").ClientStoreSubmission;
+  }>("updateClientStoreSubmission", {
+    method: "POST",
+    token,
+    body: { submissionId, note },
+  });
+}
+
+export async function updateClientStoreSubmissionShopper(
+  token: string,
+  submissionId: string,
+  shopper: {
+    name?: string;
+    email?: string | null;
+    phone?: string | null;
+    shippingAddress?: {
+      line1?: string;
+      line2?: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+    } | null;
+  }
+) {
+  return callApi<{
+    submission: import("@/lib/client-stores").ClientStoreSubmission;
+  }>("updateClientStoreSubmission", {
+    method: "POST",
+    token,
+    body: { submissionId, shopper },
   });
 }
 
@@ -2862,6 +2915,28 @@ export async function convertClientStoreSubmission(
     submission: import("@/lib/client-stores").ClientStoreSubmission;
     order: Order;
   }>("convertClientStoreSubmission", {
+    method: "POST",
+    token,
+    body: input,
+  });
+}
+
+export async function batchConvertClientStoreSubmissions(
+  token: string,
+  input: {
+    submissionIds: string[];
+    subCustomerId?: string;
+    createSubCustomerFromShopper?: boolean;
+    readyForProduction?: boolean;
+    linkProductionRun?: boolean;
+  }
+) {
+  return callApi<{
+    submissions: import("@/lib/client-stores").ClientStoreSubmission[];
+    orders: Order[];
+    productionRun?: Order["productionRun"] | null;
+    errors?: Array<{ submissionId: string | null; message: string }>;
+  }>("batchConvertClientStoreSubmissions", {
     method: "POST",
     token,
     body: input,

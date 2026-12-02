@@ -7,7 +7,9 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Eye,
   ImagePlus,
+  Info,
   Layers,
   Loader2,
   Plus,
@@ -18,6 +20,14 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { dashboardCardClass } from "@/lib/dashboard-styles";
 import { StoreProductDecorationLocations } from "@/components/stores/store-product-decoration-locations";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -35,18 +45,23 @@ import {
   CLIENT_STORE_ONE_SIZE,
   computeClientStoreEconomics,
   computeClientStoreSellPrice,
+  getClientStoreInventoryQty,
   getEnabledColorVariants,
   getMockupsForColor,
   getPrimaryMockupUrl,
+  normalizeClientStoreFulfillmentMode,
+  normalizeClientStoreInventoryLevels,
   normalizeClientStorePriceBreaks,
   normalizeClientStoreProductKind,
+  setClientStoreInventoryQty,
   sizesForClientStoreProductKind,
+  sumClientStoreInventory,
   syncProductDerivedFields,
   type ClientStoreColorVariant,
+  type ClientStoreFulfillmentMode,
   type ClientStorePriceBreak,
   type ClientStoreProduct,
   type ClientStoreProductDesign,
-  type ClientStoreProductKind,
   type ClientStoreSellPriceMode,
   type ClientStoreSizeOption,
 } from "@/lib/client-stores";
@@ -72,6 +87,7 @@ import {
   buildVariantsFromSelection,
   collectSizesFromColors,
   colorKey,
+  ensureBlankMockups,
   StoreCatalogConfigureStep,
   StoreCatalogMockupsStep,
 } from "@/components/stores/store-catalog-flow";
@@ -126,9 +142,102 @@ function emptyProduct(): ClientStoreProduct {
     sellPrice: 0,
     sellPriceMode: "markup",
     priceBreaks: [],
+    fulfillmentMode: "pod",
+    allowBackorder: false,
+    inventoryLevels: [],
     sortOrder: 0,
     enabled: true,
   };
+}
+
+/** Saved product, unsaved duplicate, or a blank row — one shape for the form. */
+function editorProductFrom(
+  product: ClientStoreProduct | null | undefined
+): ClientStoreProduct {
+  if (!product) return emptyProduct();
+  const enabledSizes = (product.sizes || []).filter((row) => row.enabled);
+  const inferredKind =
+    enabledSizes.length === 1 &&
+    enabledSizes[0]?.size.toLowerCase() === "one size"
+      ? "accessory"
+      : "apparel";
+  return {
+    ...product,
+    tags: product.tags || [],
+    productKind: normalizeClientStoreProductKind(
+      product.productKind || inferredKind
+    ),
+    fulfillmentMode: normalizeClientStoreFulfillmentMode(
+      product.fulfillmentMode
+    ),
+    allowBackorder: product.allowBackorder === true,
+    inventoryLevels: normalizeClientStoreInventoryLevels(
+      product.inventoryLevels
+    ),
+  };
+}
+
+/**
+ * Number fields keep the in-progress text while focused. Writing "" or "12."
+ * straight into shared product state was turning the other cost into 0.
+ */
+function DraftNumberField({
+  id,
+  value,
+  onValue,
+  min = 0,
+  step = "0.01",
+  integer = false,
+  disabled,
+  className,
+}: {
+  id: string;
+  value: number;
+  onValue: (value: number) => void;
+  min?: number;
+  step?: string;
+  integer?: boolean;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const shown = text !== null ? text : Number.isFinite(value) ? String(value) : "";
+
+  const commit = (raw: string) => {
+    const parsed = integer ? Math.floor(Number(raw)) : Number(raw);
+    onValue(Number.isFinite(parsed) && parsed >= min ? parsed : 0);
+  };
+
+  return (
+    <Input
+      id={id}
+      type="number"
+      min={min}
+      step={step}
+      disabled={disabled}
+      value={shown}
+      onFocus={(event) => {
+        if (disabled) return;
+        setText(event.currentTarget.value);
+        event.currentTarget.select();
+      }}
+      onChange={(event) => {
+        if (disabled) return;
+        const raw = event.target.value;
+        setText(raw);
+        if (raw.trim() === "" || raw === "." || raw === "-") return;
+        const parsed = integer ? Math.floor(Number(raw)) : Number(raw);
+        if (!Number.isFinite(parsed) || parsed < min) return;
+        onValue(parsed);
+      }}
+      onBlur={() => {
+        if (text === null) return;
+        commit(text);
+        setText(null);
+      }}
+      className={className}
+    />
+  );
 }
 
 function Section({
@@ -182,6 +291,8 @@ function BrandChip({
 
 export function StoreProductEditor({
   product,
+  initialDraft = null,
+  sessionKey = 0,
   collections = [],
   onOpenCollections,
   onBack,
@@ -189,11 +300,17 @@ export function StoreProductEditor({
   onDelete,
   onDuplicate,
   onDirtyChange,
+  onDraftChange,
   onBindUnsavedActions,
   onLeaveBlocked,
   onSavingChange,
 }: {
+  /** Catalog row this edit started from. Null for a new or unsaved copy. */
   product: ClientStoreProduct | null;
+  /** Restored or duplicated draft to show instead of `product` for this session. */
+  initialDraft?: ClientStoreProduct | null;
+  /** Bumps when the merchant opens a different product so the form starts clean. */
+  sessionKey?: number;
   collections?: ClientStoreCollection[];
   onOpenCollections?: () => void;
   onBack: () => void;
@@ -201,6 +318,8 @@ export function StoreProductEditor({
   onDelete?: () => Promise<void>;
   onDuplicate?: () => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
+  /** Latest unsaved draft, so a refresh can reopen it. */
+  onDraftChange?: (draft: ClientStoreProduct) => void;
   onSavingChange?: (saving: boolean) => void;
   onBindUnsavedActions?: (
     actions: { save: () => Promise<void>; discard: () => void } | null
@@ -211,7 +330,14 @@ export function StoreProductEditor({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [draft, setDraft] = useState<ClientStoreProduct>(emptyProduct());
+  const [draft, setDraft] = useState<ClientStoreProduct>(() =>
+    editorProductFrom(initialDraft ?? product)
+  );
+  const draftRef = useRef(draft);
+  const commitDraft = (next: ClientStoreProduct) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
   const [tagDraft, setTagDraft] = useState("");
   const tagsRef = useRef<string[]>([]);
   const [mode, setMode] = useState<
@@ -256,23 +382,17 @@ export function StoreProductEditor({
   const quickBrandHints = QUICK_BRAND_HINTS[catalogProvider];
 
   useEffect(() => {
-    const next = product
-      ? {
-          ...product,
-          tags: product.tags || [],
-          productKind: normalizeClientStoreProductKind(
-            product.productKind ||
-              ((product.sizes || []).filter((row) => row.enabled).length === 1 &&
-              (product.sizes || [])
-                .filter((row) => row.enabled)[0]
-                ?.size.toLowerCase() === "one size"
-                ? "accessory"
-                : "apparel")
-          ),
-        }
-      : emptyProduct();
-    setDraft(next);
-    tagsRef.current = next.tags || [];
+    // sessionKey is the only trigger. Resetting whenever `product` got a new
+    // object identity was wiping a cost the merchant had just typed.
+    // A brand-new row already has its id from useState — calling emptyProduct()
+    // again would mint a second id and a refresh would miss the draft.
+    if (initialDraft || product) {
+      const next = editorProductFrom(initialDraft ?? product);
+      commitDraft(next);
+      tagsRef.current = next.tags || [];
+    } else {
+      tagsRef.current = draftRef.current.tags || [];
+    }
     setTagDraft("");
     setMode("edit");
     setQuery("");
@@ -287,20 +407,20 @@ export function StoreProductEditor({
     setConfigureSizes([]);
     setWizardVariants([]);
     setGalleryIndex(0);
-  }, [product]);
+    // initialDraft and product are read for this session only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey]);
 
   useEffect(() => {
     tagsRef.current = draft.tags || [];
   }, [draft.tags]);
 
   const initialSnapshot = useMemo(
-    () =>
-      JSON.stringify(
-        product
-          ? { ...product, tags: product.tags || [] }
-          : emptyProduct()
-      ),
-    [product]
+    () => JSON.stringify(editorProductFrom(product)),
+    // Freeze the baseline for this open. A later parent render must not
+    // retarget dirty-checking at a freshly generated empty product.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessionKey]
   );
 
   const productDirty = useMemo(() => {
@@ -319,6 +439,11 @@ export function StoreProductEditor({
   useEffect(() => {
     onDirtyChange?.(productDirty);
   }, [productDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!productDirty) return;
+    onDraftChange?.(draft);
+  }, [draft, productDirty, onDraftChange]);
 
   useEffect(() => {
     onSavingChange?.(saving);
@@ -525,11 +650,9 @@ export function StoreProductEditor({
   const [galleryIndex, setGalleryIndex] = useState(0);
 
   const updateDraft = (patch: Partial<ClientStoreProduct>) => {
-    setDraft((prev) => {
-      const next = { ...prev, ...patch };
-      next.sellPrice = computeClientStoreSellPrice(next);
-      return next;
-    });
+    const next = { ...draftRef.current, ...patch };
+    next.sellPrice = computeClientStoreSellPrice(next);
+    commitDraft(next);
   };
 
   const applyBrandFilter = (brandName: string | null) => {
@@ -626,12 +749,14 @@ export function StoreProductEditor({
   };
 
   const applyMockupsAndContinue = () => {
+    const variants = ensureBlankMockups(wizardVariants);
+    setWizardVariants(variants);
     const synced = syncProductDerivedFields({
-      ...draft,
-      colorVariants: wizardVariants,
-      sizes: configureSizes.length ? configureSizes : draft.sizes,
+      ...draftRef.current,
+      colorVariants: variants,
+      sizes: configureSizes.length ? configureSizes : draftRef.current.sizes,
     });
-    setDraft({
+    commitDraft({
       ...synced,
       sellPrice: computeClientStoreSellPrice(synced),
     });
@@ -639,16 +764,42 @@ export function StoreProductEditor({
     setMode("edit");
   };
 
-  const openDesignStudio = () => {
-    const existing = draft.colorVariants || [];
-    const variants =
+  const openDesignStudio = (source: "edit" | "mockups" = "edit") => {
+    const fromWizard =
+      source === "mockups" || mode === "mockups"
+        ? wizardVariants
+        : [];
+    const existing =
+      fromWizard.length > 0
+        ? fromWizard
+        : draft.colorVariants || [];
+    const variants = ensureBlankMockups(
       existing.length > 0
         ? existing
         : getEnabledColorVariants(draft).map((variant) => ({
             ...variant,
             mockupUrls: variant.mockupUrls || [],
-          }));
-    updateDraft({ colorVariants: variants });
+          }))
+    );
+    if (fromWizard.length > 0 || mode === "mockups") {
+      setWizardVariants(variants);
+    }
+    updateDraft({
+      colorVariants: variants,
+      colors: variants
+        .filter((variant) => variant.enabled !== false)
+        .map((variant) => variant.name),
+      color:
+        variants.find((variant) => variant.enabled !== false)?.name ||
+        draftRef.current.color ||
+        "",
+      mockupUrl:
+        variants
+          .find((variant) => variant.enabled !== false)
+          ?.mockupUrls?.find(Boolean) ||
+        draftRef.current.mockupUrl ||
+        "",
+    });
     setError(null);
     setDesignStudioOpen(true);
   };
@@ -658,8 +809,12 @@ export function StoreProductEditor({
     updateDraft({
       colorVariants: next,
       mockupUrl:
-        (firstEnabled?.mockupUrls || []).find(Boolean) || draft.mockupUrl || "",
+        (firstEnabled?.mockupUrls || []).find(Boolean) ||
+        draftRef.current.mockupUrl ||
+        "",
     });
+    // Keep the Mockups tab in sync when the builder saves / applies colors.
+    setWizardVariants(next);
   };
 
   const handleStudioDesignChange = (next: ClientStoreProductDesign) => {
@@ -679,7 +834,8 @@ export function StoreProductEditor({
         );
         return;
       }
-      const variants = draft.colorVariants || [];
+      const current = draftRef.current;
+      const variants = current.colorVariants || [];
       if (variants.length > 0) {
         const nextVariants = variants.map((variant, index) =>
           index === 0
@@ -691,7 +847,7 @@ export function StoreProductEditor({
         );
         updateDraft(
           syncProductDerivedFields({
-            ...draft,
+            ...current,
             colorVariants: nextVariants,
             mockupUrl: previewUrl,
           })
@@ -725,17 +881,20 @@ export function StoreProductEditor({
   };
 
   const handleSave = async () => {
-    if (!draft.name.trim()) {
+    const current = draftRef.current;
+    const price = computeClientStoreSellPrice(current);
+    const sizeCount = current.sizes.filter((row) => row.enabled).length;
+    if (!current.name.trim()) {
       setError("Product name is required.");
       setMode("edit");
       return;
     }
-    if (!(previewPrice > 0)) {
+    if (!(price > 0)) {
       setError("Set a shopper price greater than zero.");
       setMode("edit");
       return;
     }
-    if (enabledSizeCount === 0) {
+    if (sizeCount === 0) {
       setError("Enable at least one size.");
       setMode("edit");
       return;
@@ -753,29 +912,40 @@ export function StoreProductEditor({
         )
       ).slice(0, 24);
       tagsRef.current = tags;
-      const productKind = normalizeClientStoreProductKind(draft.productKind);
-      const clearedColor = (draft.color || "").trim();
+      const latest = draftRef.current;
+      const productKind = normalizeClientStoreProductKind(latest.productKind);
+      const clearedColor = (latest.color || "").trim();
       const synced = syncProductDerivedFields({
-        ...draft,
-        name: draft.name.trim(),
-        brand: (draft.brand || "").trim() || undefined,
+        ...latest,
+        name: latest.name.trim(),
+        brand: (latest.brand || "").trim() || undefined,
         // Keep "" when cleared so sync / API don't revive the first color variant.
         color: clearedColor,
         productKind,
         sizes:
           productKind === "accessory"
             ? sizesForClientStoreProductKind("accessory")
-            : draft.sizes,
-        sellPrice: previewPrice,
+            : latest.sizes,
+        sellPrice: computeClientStoreSellPrice(latest),
         tags,
         colors: clearedColor
           ? Array.from(
-              new Set([clearedColor, ...(draft.colors || [])].filter(Boolean))
+              new Set([clearedColor, ...(latest.colors || [])].filter(Boolean))
             )
-          : draft.colors || [],
+          : latest.colors || [],
       });
+      const fulfillmentMode = normalizeClientStoreFulfillmentMode(
+        synced.fulfillmentMode
+      );
       await onSave({
         ...synced,
+        fulfillmentMode,
+        allowBackorder:
+          fulfillmentMode === "warehouse" && synced.allowBackorder === true,
+        inventoryLevels:
+          fulfillmentMode === "warehouse"
+            ? normalizeClientStoreInventoryLevels(synced.inventoryLevels)
+            : [],
         priceBreaks: normalizeClientStorePriceBreaks(synced.priceBreaks),
         // Force "" through JSON.stringify (undefined would be omitted).
         color: clearedColor ? synced.color || clearedColor : "",
@@ -789,10 +959,8 @@ export function StoreProductEditor({
   };
 
   const discardProductDraft = () => {
-    const next = product
-      ? { ...product, tags: product.tags || [] }
-      : emptyProduct();
-    setDraft(next);
+    const next = editorProductFrom(product);
+    commitDraft(next);
     tagsRef.current = next.tags || [];
     setTagDraft("");
     setMode("edit");
@@ -853,9 +1021,9 @@ export function StoreProductEditor({
   };
 
   return (
-    <div className="flex h-[calc(100dvh-240px)] min-h-[560px] w-full flex-col overflow-hidden rounded-2xl border border-[#e3e3e3] bg-white shadow-sm">
-      {/* Fixed header — only the body below scrolls. */}
-      <div className="shrink-0 border-b border-[#ebebeb] bg-white px-4 pt-4 sm:px-6">
+    <div className="flex w-full min-h-full shrink-0 flex-col overflow-hidden rounded-2xl border border-[#e3e3e3] bg-white shadow-sm">
+      {/* Sticky header — card grows with content; page scroll-pane scrolls. */}
+      <div className="sticky top-0 z-10 shrink-0 border-b border-[#ebebeb] bg-white px-4 pt-4 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4">
           <div className="flex min-w-0 items-start gap-3">
             <button
@@ -887,7 +1055,7 @@ export function StoreProductEditor({
                 {mode === "configure"
                   ? "Choose which colors and sizes this store product should offer."
                   : mode === "mockups"
-                    ? "Assign front and back mockups for each selected color."
+                    ? "Place artwork with Mockup builder, or upload finished mockups for each color."
                     : "Set the mockup, sizes, and shopper price. Start from a supplier blank or enter details manually."}
               </p>
             </div>
@@ -997,7 +1165,7 @@ export function StoreProductEditor({
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto bg-[#fafafa] px-4 py-5 sm:px-6">
+      <div className="bg-[#fafafa] px-4 pb-4 pt-5 sm:px-6">
           {mode === "configure" && styleDetail ? (
             <StoreCatalogConfigureStep
               styleDetail={styleDetail}
@@ -1013,12 +1181,25 @@ export function StoreProductEditor({
           ) : mode === "mockups" ? (
             <StoreCatalogMockupsStep
               variants={wizardVariants}
-              onVariantsChange={setWizardVariants}
+              onVariantsChange={(next) => {
+                setWizardVariants(next);
+                if (styleDetail) {
+                  setSelectedColorKeys(
+                    new Set(
+                      next.map(
+                        (variant) =>
+                          `${variant.colorCode || ""}::${variant.name}`
+                      )
+                    )
+                  );
+                }
+              }}
               onBack={() => {
                 setMode(styleDetail ? "configure" : "edit");
                 setError(null);
               }}
               onError={setError}
+              onOpenMockupBuilder={() => openDesignStudio("mockups")}
               backLabel={
                 styleDetail ? "Back to colors & sizes" : "Back to details"
               }
@@ -1352,7 +1533,7 @@ export function StoreProductEditor({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Economics at-a-glance */}
+              {/* Economics at-a-glance — full width above the Shopify-style rail */}
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {(
                   [
@@ -1419,13 +1600,15 @@ export function StoreProductEditor({
                 ))}
               </div>
 
+              <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_280px] xl:grid-cols-[minmax(0,1fr)_320px]">
+              <div className="space-y-4">
               <Section
                 title="Listing"
-                description="What shoppers see on the storefront — mockups, vendor, and copy."
+                description="What shoppers see on the storefront — mockups and product copy."
               >
-                <div className="grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
-                  <div>
-                    <div className="flex aspect-square items-center justify-center overflow-hidden rounded-xl border border-[#e3e3e3] bg-[#f4f4f5]">
+                <div className="grid gap-6 md:grid-cols-[minmax(220px,300px)_minmax(0,1fr)] md:items-stretch xl:grid-cols-[minmax(280px,360px)_minmax(0,1fr)]">
+                  <div className="flex flex-col">
+                    <div className="flex min-h-[320px] flex-1 items-center justify-center overflow-hidden rounded-xl border border-[#e3e3e3] bg-[#f4f4f5] sm:min-h-[380px]">
                       {uploadingMockup ? (
                         <div className="flex flex-col items-center gap-2 px-4 text-center">
                           <Loader2 className="size-6 animate-spin text-[#8a8a8a]" />
@@ -1542,10 +1725,10 @@ export function StoreProductEditor({
                         type="button"
                         variant="outline"
                         className="h-9 w-full rounded-lg border-brand-primary/30 bg-brand-primary/5 text-[12px] font-medium text-brand-primary hover:bg-brand-primary/10"
-                        onClick={openDesignStudio}
+                        onClick={() => openDesignStudio("edit")}
                       >
                         <Wand2 className="size-3.5" />
-                        Design studio
+                        Mockup builder
                       </Button>
                       <div
                         className={cn(
@@ -1561,13 +1744,13 @@ export function StoreProductEditor({
                           <Wand2 className="size-3.5 shrink-0" />
                         )}
                         {hasDesignArtwork
-                          ? "Artwork saved — reopen Design studio to edit."
-                          : "Open Design studio to place artwork on each color."}
+                          ? "Artwork saved — reopen Mockup builder to edit."
+                          : "Open Mockup builder to place artwork on each color."}
                       </div>
                     </div>
                   </div>
 
-                  <div className="space-y-4">
+                  <div className="flex min-h-0 flex-col space-y-4">
                     <div>
                       <Label
                         htmlFor="product-name"
@@ -1586,44 +1769,22 @@ export function StoreProductEditor({
                         className={cn(fieldClassName, "mt-1.5")}
                       />
                     </div>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div>
-                        <Label
-                          htmlFor="product-brand"
-                          className="text-[13px] font-medium text-[#303030]"
-                        >
-                          Vendor
-                          <span className="ml-1 font-normal text-[#8a8a8a]">
-                            Brand
-                          </span>
-                        </Label>
-                        <Input
-                          id="product-brand"
-                          value={draft.brand || ""}
-                          onChange={(e) =>
-                            updateDraft({ brand: e.target.value })
-                          }
-                          placeholder="Gildan"
-                          className={cn(fieldClassName, "mt-1.5")}
-                        />
-                      </div>
-                      <div>
-                        <Label
-                          htmlFor="product-color"
-                          className="text-[13px] font-medium text-[#303030]"
-                        >
-                          Primary color
-                        </Label>
-                        <Input
-                          id="product-color"
-                          value={draft.color || ""}
-                          onChange={(e) =>
-                            updateDraft({ color: e.target.value })
-                          }
-                          placeholder="Navy"
-                          className={cn(fieldClassName, "mt-1.5")}
-                        />
-                      </div>
+                    <div>
+                      <Label
+                        htmlFor="product-color"
+                        className="text-[13px] font-medium text-[#303030]"
+                      >
+                        Primary color
+                      </Label>
+                      <Input
+                        id="product-color"
+                        value={draft.color || ""}
+                        onChange={(e) =>
+                          updateDraft({ color: e.target.value })
+                        }
+                        placeholder="Navy"
+                        className={cn(fieldClassName, "mt-1.5")}
+                      />
                     </div>
 
                     <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3.5 py-3">
@@ -1658,7 +1819,7 @@ export function StoreProductEditor({
                       </div>
                     </div>
 
-                    <div>
+                    <div className="flex min-h-0 flex-1 flex-col">
                       <Label
                         htmlFor="product-description"
                         className="text-[13px] font-medium text-[#303030]"
@@ -1675,11 +1836,11 @@ export function StoreProductEditor({
                           updateDraft({ description: e.target.value })
                         }
                         placeholder="Fit notes, decoration location, or what’s included."
-                        className="mt-1.5 min-h-[88px] rounded-lg border-[#e3e3e3] bg-white text-[13px] shadow-none focus-visible:border-brand-primary/40 focus-visible:ring-2 focus-visible:ring-brand-primary/15"
+                        className="mt-1.5 min-h-[140px] flex-1 rounded-lg border-[#e3e3e3] bg-white text-[13px] shadow-none focus-visible:border-brand-primary/40 focus-visible:ring-2 focus-visible:ring-brand-primary/15"
                       />
                     </div>
 
-                    <div>
+                    <div className="flex min-h-0 flex-1 flex-col">
                       <Label
                         htmlFor="product-insights"
                         className="text-[13px] font-medium text-[#303030]"
@@ -1696,7 +1857,7 @@ export function StoreProductEditor({
                           updateDraft({ insights: e.target.value })
                         }
                         placeholder="Why this style works for brokers — durability, decoration sweet spot, popular use cases…"
-                        className="mt-1.5 min-h-[88px] rounded-lg border-[#e3e3e3] bg-white text-[13px] shadow-none focus-visible:border-brand-primary/40 focus-visible:ring-2 focus-visible:ring-brand-primary/15"
+                        className="mt-1.5 min-h-[140px] flex-1 rounded-lg border-[#e3e3e3] bg-white text-[13px] shadow-none focus-visible:border-brand-primary/40 focus-visible:ring-2 focus-visible:ring-brand-primary/15"
                       />
                     </div>
                   </div>
@@ -1775,21 +1936,13 @@ export function StoreProductEditor({
                     >
                       Minimum order qty (MOQ)
                     </Label>
-                    <Input
+                    <DraftNumberField
                       id="min-order-qty"
-                      type="number"
+                      integer
                       min={0}
-                      step={1}
+                      step="1"
                       value={draft.minOrderQty ?? 0}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(e) =>
-                        updateDraft({
-                          minOrderQty: Math.max(
-                            0,
-                            Math.floor(Number(e.target.value) || 0)
-                          ),
-                        })
-                      }
+                      onValue={(minOrderQty) => updateDraft({ minOrderQty })}
                       className={cn(fieldClassName, "mt-1.5")}
                     />
                     <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
@@ -1805,18 +1958,11 @@ export function StoreProductEditor({
                   >
                     Setup fee
                   </Label>
-                  <Input
+                  <DraftNumberField
                     id="setup-fee"
-                    type="number"
                     min={0}
-                    step="0.01"
                     value={draft.setupFee ?? 0}
-                    onFocus={(event) => event.currentTarget.select()}
-                    onChange={(e) =>
-                      updateDraft({
-                        setupFee: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
+                    onValue={(setupFee) => updateDraft({ setupFee })}
                     className={cn(fieldClassName, "mt-1.5")}
                   />
                   <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
@@ -1832,16 +1978,11 @@ export function StoreProductEditor({
                     >
                       Blank cost
                     </Label>
-                    <Input
+                    <DraftNumberField
                       id="blank-cost"
-                      type="number"
                       min={0}
-                      step="0.01"
                       value={draft.blankCost}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(e) =>
-                        updateDraft({ blankCost: Number(e.target.value) || 0 })
-                      }
+                      onValue={(blankCost) => updateDraft({ blankCost })}
                       className={cn(fieldClassName, "mt-1.5")}
                     />
                     <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
@@ -1855,17 +1996,12 @@ export function StoreProductEditor({
                     >
                       Decoration cost
                     </Label>
-                    <Input
+                    <DraftNumberField
                       id="decoration-cost"
-                      type="number"
                       min={0}
-                      step="0.01"
                       value={draft.decorationCost ?? 0}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(e) =>
-                        updateDraft({
-                          decorationCost: Number(e.target.value) || 0,
-                        })
+                      onValue={(decorationCost) =>
+                        updateDraft({ decorationCost })
                       }
                       className={cn(fieldClassName, "mt-1.5")}
                     />
@@ -1880,18 +2016,15 @@ export function StoreProductEditor({
                     >
                       Markup %
                     </Label>
-                    <Input
+                    <DraftNumberField
                       id="markup-percent"
-                      type="number"
+                      integer
                       min={0}
                       step="1"
                       value={draft.markupPercent}
                       disabled={draft.sellPriceMode === "fixed"}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(e) =>
-                        updateDraft({
-                          markupPercent: Number(e.target.value) || 0,
-                        })
+                      onValue={(markupPercent) =>
+                        updateDraft({ markupPercent })
                       }
                       className={cn(
                         fieldClassName,
@@ -1909,31 +2042,28 @@ export function StoreProductEditor({
                     >
                       Shopper price
                     </Label>
-                    <Input
-                      id="sell-price"
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={
-                        draft.sellPriceMode === "fixed"
-                          ? draft.sellPrice
-                          : previewPrice
-                      }
-                      readOnly={draft.sellPriceMode === "markup"}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onChange={(e) =>
-                        updateDraft({
-                          sellPriceMode: "fixed",
-                          sellPrice: Number(e.target.value) || 0,
-                        })
-                      }
-                      className={cn(
-                        fieldClassName,
-                        "mt-1.5",
-                        draft.sellPriceMode === "markup" &&
-                          "bg-[#f4f4f5] text-[#303030]"
-                      )}
-                    />
+                    {draft.sellPriceMode === "fixed" ? (
+                      <DraftNumberField
+                        id="sell-price"
+                        min={0}
+                        value={draft.sellPrice}
+                        onValue={(sellPrice) =>
+                          updateDraft({ sellPriceMode: "fixed", sellPrice })
+                        }
+                        className={cn(fieldClassName, "mt-1.5")}
+                      />
+                    ) : (
+                      <Input
+                        id="sell-price"
+                        type="number"
+                        readOnly
+                        value={previewPrice}
+                        className={cn(
+                          fieldClassName,
+                          "mt-1.5 bg-[#f4f4f5] text-[#303030]"
+                        )}
+                      />
+                    )}
                     <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
                       {draft.sellPriceMode === "markup"
                         ? "Calculated from costs + markup"
@@ -2057,7 +2187,9 @@ export function StoreProductEditor({
                                   event.currentTarget.select()
                                 }
                                 onChange={(e) => {
-                                  const next = [...(draft.priceBreaks || [])];
+                                  const next = [
+                                    ...(draftRef.current.priceBreaks || []),
+                                  ];
                                   next[index] = {
                                     ...next[index],
                                     minQty: Math.max(
@@ -2071,7 +2203,7 @@ export function StoreProductEditor({
                                   updateDraft({
                                     priceBreaks:
                                       normalizeClientStorePriceBreaks(
-                                        draft.priceBreaks
+                                        draftRef.current.priceBreaks
                                       ),
                                   })
                                 }
@@ -2091,7 +2223,9 @@ export function StoreProductEditor({
                                   event.currentTarget.select()
                                 }
                                 onChange={(e) => {
-                                  const next = [...(draft.priceBreaks || [])];
+                                  const next = [
+                                    ...(draftRef.current.priceBreaks || []),
+                                  ];
                                   next[index] = {
                                     ...next[index],
                                     unitPrice: Math.max(
@@ -2105,7 +2239,7 @@ export function StoreProductEditor({
                                   updateDraft({
                                     priceBreaks:
                                       normalizeClientStorePriceBreaks(
-                                        draft.priceBreaks
+                                        draftRef.current.priceBreaks
                                       ),
                                   })
                                 }
@@ -2118,9 +2252,9 @@ export function StoreProductEditor({
                               className="h-10 w-10 shrink-0 p-0 text-[#8a8a8a] hover:text-red-700"
                               title="Remove break"
                               onClick={() => {
-                                const next = (draft.priceBreaks || []).filter(
-                                  (_, i) => i !== index
-                                );
+                                const next = (
+                                  draftRef.current.priceBreaks || []
+                                ).filter((_, i) => i !== index);
                                 updateDraft({
                                   priceBreaks:
                                     normalizeClientStorePriceBreaks(next),
@@ -2211,69 +2345,13 @@ export function StoreProductEditor({
                 <div className="flex flex-wrap items-end justify-between gap-2">
                   <div>
                     <p className="text-[13px] font-medium text-[#303030]">
-                      Product type
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#8a8a8a]">
-                      Apparel uses a size run. Accessories are One Size.
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      {
-                        value: "apparel" as ClientStoreProductKind,
-                        title: "Apparel",
-                        body: "Tees, hoodies, polos — shoppers pick a size.",
-                      },
-                      {
-                        value: "accessory" as ClientStoreProductKind,
-                        title: "Accessory",
-                        body: "Hats, bags, drinkware — One Size only.",
-                      },
-                    ] as const
-                  ).map((option) => {
-                    const active =
-                      normalizeClientStoreProductKind(draft.productKind) ===
-                      option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        onClick={() =>
-                          updateDraft({
-                            productKind: option.value,
-                            sizes: sizesForClientStoreProductKind(option.value),
-                          })
-                        }
-                        className={cn(
-                          "rounded-xl border px-3 py-3 text-left transition-colors",
-                          active
-                            ? "border-brand-primary/40 bg-[#f4f7ff]"
-                            : "border-[#e3e3e3] bg-white hover:border-[#c9cccf]"
-                        )}
-                      >
-                        <p className="text-[13px] font-semibold text-[#303030]">
-                          {option.title}
-                        </p>
-                        <p className="mt-1 text-[11px] leading-relaxed text-[#8a8a8a]">
-                          {option.body}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-5 flex flex-wrap items-end justify-between gap-2">
-                  <div>
-                    <p className="text-[13px] font-medium text-[#303030]">
                       Sizes
                     </p>
                     <p className="mt-0.5 text-[11px] text-[#8a8a8a]">
                       {normalizeClientStoreProductKind(draft.productKind) ===
                       "accessory"
-                        ? "Accessories checkout as One Size."
-                        : "Toggle which sizes shoppers can order."}
+                        ? "Accessories checkout as One Size. Change type in the sidebar."
+                        : "Toggle which sizes shoppers can order. Product type lives in the sidebar."}
                     </p>
                   </div>
                   <p className="text-[12px] text-[#8a8a8a]">
@@ -2315,133 +2393,435 @@ export function StoreProductEditor({
                 )}
               </Section>
 
-              <Section
-                title="Organization"
-                description="Tags power smart collections. Collections show where this product appears on the storefront."
-              >
-                <div>
-                  <Label
-                    htmlFor="product-tags"
-                    className="text-[13px] font-medium text-[#303030]"
-                  >
-                    Tags
-                  </Label>
-                  <div className="mt-1.5 rounded-lg border border-[#e3e3e3] bg-white px-2.5 py-2 focus-within:border-brand-primary/40 focus-within:ring-2 focus-within:ring-brand-primary/15">
-                    <div className="flex flex-wrap gap-1.5">
-                      {(draft.tags || []).map((tag) => (
-                        <span
-                          key={tag}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#f1f1f1] px-2 py-0.5 text-[11px] font-medium text-[#303030]"
-                        >
-                          {tag}
-                          <button
-                            type="button"
-                            className="rounded text-[#8a8a8a] hover:text-red-700"
-                            onClick={() => {
-                              const next = (tagsRef.current || []).filter(
-                                (entry) => entry !== tag
-                              );
-                              tagsRef.current = next;
-                              updateDraft({ tags: next });
-                            }}
-                          >
-                            <X className="size-3" />
-                          </button>
-                        </span>
-                      ))}
-                      <input
-                        id="product-tags"
-                        value={tagDraft}
-                        onChange={(e) => setTagDraft(e.target.value)}
-                        onBlur={() => commitPendingTag()}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === ",") {
-                            e.preventDefault();
-                            commitPendingTag();
-                          } else if (
-                            e.key === "Backspace" &&
-                            !tagDraft &&
-                            tagsRef.current.length > 0
-                          ) {
-                            const next = tagsRef.current.slice(0, -1);
-                            tagsRef.current = next;
-                            updateDraft({ tags: next });
-                          }
-                        }}
-                        placeholder={
-                          (draft.tags || []).length
-                            ? "Add another…"
-                            : "e.g. t-shirts, hoodies"
-                        }
-                        className="min-w-[120px] flex-1 border-0 bg-transparent py-0.5 text-[13px] text-[#303030] outline-none placeholder:text-[#8a8a8a]"
-                      />
-                    </div>
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
-                    Press Enter or click away to add. Save the product so smart
-                    collections can pick these tags up.
-                  </p>
-                </div>
+              </div>
 
-                <div className="mt-5">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[13px] font-medium text-[#303030]">
-                      In collections
-                    </p>
-                    {onOpenCollections ? (
-                      <button
-                        type="button"
-                        onClick={onOpenCollections}
-                        className="text-[12px] font-medium text-brand-primary hover:underline"
+              <aside className="space-y-4 md:sticky md:top-4">
+                <section className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+                  <p className="text-[14px] font-semibold text-[#303030]">
+                    Status
+                  </p>
+                  <div className="mt-3">
+                    <Select
+                      value={draft.enabled ? "active" : "draft"}
+                      onValueChange={(value) => {
+                        if (!value) return;
+                        updateDraft({ enabled: value === "active" });
+                      }}
+                    >
+                      <SelectTrigger
+                        className={cn(fieldClassName, "w-full justify-between")}
                       >
-                        Manage collections
-                      </button>
-                    ) : null}
+                        <SelectValue>
+                          {draft.enabled ? "Active" : "Draft"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="active">Active</SelectItem>
+                        <SelectItem value="draft">Draft</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="mt-2 text-[12px] leading-relaxed text-[#8a8a8a]">
+                      {draft.enabled
+                        ? "Visible on the storefront for shoppers."
+                        : "Hidden from shoppers until you set it to Active."}
+                    </p>
                   </div>
-                  {matchedCollections.length > 0 ? (
-                    <div className="flex flex-wrap gap-2">
-                      {matchedCollections.map((collection) => (
-                        <span
-                          key={collection.id}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[#e3e3e3] bg-white px-2.5 py-1 text-[12px] font-medium text-[#303030]"
-                        >
-                          <Layers className="size-3 text-[#8a8a8a]" />
-                          {collection.name}
-                          <span className="text-[10px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
-                            {collection.selectionType === "smart"
-                              ? "Smart"
-                              : "Manual"}
+                </section>
+
+                <section className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[14px] font-semibold text-[#303030]">
+                      Inventory
+                    </p>
+                    <span
+                      className="inline-flex size-7 items-center justify-center rounded-md text-[#8a8a8a]"
+                      title="Print on demand vs warehouse stock for this product"
+                    >
+                      <Layers className="size-3.5" />
+                    </span>
+                  </div>
+
+                  <div className="mt-3">
+                    <Label className="text-[12px] font-medium text-[#616161]">
+                      Fulfillment
+                    </Label>
+                    <Select
+                      value={normalizeClientStoreFulfillmentMode(
+                        draft.fulfillmentMode
+                      )}
+                      onValueChange={(value) => {
+                        if (value !== "pod" && value !== "warehouse") return;
+                        updateDraft({
+                          fulfillmentMode: value as ClientStoreFulfillmentMode,
+                          allowBackorder:
+                            value === "warehouse"
+                              ? draft.allowBackorder === true
+                              : false,
+                          inventoryLevels:
+                            value === "warehouse"
+                              ? normalizeClientStoreInventoryLevels(
+                                  draft.inventoryLevels
+                                )
+                              : [],
+                        });
+                      }}
+                    >
+                      <SelectTrigger
+                        className={cn(
+                          fieldClassName,
+                          "mt-1.5 w-full justify-between"
+                        )}
+                      >
+                        <SelectValue>
+                          {normalizeClientStoreFulfillmentMode(
+                            draft.fulfillmentMode
+                          ) === "warehouse"
+                            ? "Warehouse stock"
+                            : "Print on demand"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="pod">Print on demand</SelectItem>
+                        <SelectItem value="warehouse">
+                          Warehouse stock
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="mt-2 text-[12px] leading-relaxed text-[#8a8a8a]">
+                      {normalizeClientStoreFulfillmentMode(
+                        draft.fulfillmentMode
+                      ) === "warehouse"
+                        ? "Sell from on-hand inventory by color and size. Orders deduct stock when they commit."
+                        : "No stock limits — made to order when shoppers buy."}
+                    </p>
+                  </div>
+
+                  {normalizeClientStoreFulfillmentMode(draft.fulfillmentMode) ===
+                  "warehouse" ? (
+                    <div className="mt-4 space-y-4">
+                      <label className="flex cursor-pointer items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 size-4 rounded border-[#c9cccf]"
+                          checked={draft.allowBackorder === true}
+                          onChange={(event) =>
+                            updateDraft({
+                              allowBackorder: event.target.checked,
+                            })
+                          }
+                        />
+                        <span>
+                          <span className="block text-[13px] font-medium text-[#303030]">
+                            Continue selling when out of stock
+                          </span>
+                          <span className="mt-0.5 block text-[12px] leading-relaxed text-[#8a8a8a]">
+                            Allow backorders past on-hand qty.
                           </span>
                         </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-[#e3e3e3] bg-[#fafafa] px-3 py-3 text-[12px] text-[#8a8a8a]">
-                      {(draft.tags || []).length === 0
-                        ? "Add tags (or manually add this product to a collection) so it shows up in storefront collections."
-                        : "No collections match yet. Create a smart collection for one of these tags, or add the product to a manual collection."}
-                    </div>
-                  )}
-                </div>
-              </Section>
+                      </label>
 
-              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#e3e3e3] bg-white px-4 py-3.5">
-                <input
-                  type="checkbox"
-                  checked={draft.enabled}
-                  onChange={(e) => updateDraft({ enabled: e.target.checked })}
-                  className="mt-0.5 size-4 rounded border-[#c9cccf] text-brand-primary focus:ring-brand-primary/30"
-                />
-                <span>
-                  <span className="block text-[13px] font-medium text-[#303030]">
-                    Show on storefront
-                  </span>
-                  <span className="mt-0.5 block text-[12px] text-[#8a8a8a]">
-                    Turn off to keep this product in the catalog as a draft
-                    without offering it to shoppers yet.
-                  </span>
-                </span>
-              </label>
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[12px] font-medium text-[#616161]">
+                            On hand
+                          </p>
+                          <p className="text-[11px] tabular-nums text-[#8a8a8a]">
+                            {sumClientStoreInventory(draft)} total
+                          </p>
+                        </div>
+
+                        {(() => {
+                          const colors =
+                            enabledColorVariants.length > 0
+                              ? enabledColorVariants
+                              : [
+                                  {
+                                    id: "",
+                                    name: draft.color?.trim() || "Default",
+                                    enabled: true,
+                                    mockupUrls: [] as string[],
+                                  },
+                                ];
+                          const sizes = (draft.sizes || []).filter(
+                            (row) => row.enabled
+                          );
+                          if (sizes.length === 0) {
+                            return (
+                              <p className="mt-2 text-[12px] text-[#8a8a8a]">
+                                Enable at least one size to set stock.
+                              </p>
+                            );
+                          }
+                          return (
+                            <div className="mt-2 max-h-[280px] space-y-3 overflow-y-auto pr-0.5">
+                              {colors.map((variant) => (
+                                <div
+                                  key={variant.id || "default"}
+                                  className="rounded-lg border border-[#ebebeb] bg-[#fafafa] p-2.5"
+                                >
+                                  <p className="text-[12px] font-semibold text-[#303030]">
+                                    {variant.name}
+                                  </p>
+                                  <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                    {sizes.map((row) => {
+                                      const qty = getClientStoreInventoryQty(
+                                        draft,
+                                        {
+                                          colorId: variant.id || "",
+                                          size: row.size,
+                                        }
+                                      );
+                                      const safeQty = Number.isFinite(qty)
+                                        ? qty
+                                        : 0;
+                                      return (
+                                        <label
+                                          key={`${variant.id}-${row.size}`}
+                                          className="block"
+                                        >
+                                          <span className="text-[11px] font-medium text-[#8a8a8a]">
+                                            {row.size}
+                                          </span>
+                                          <Input
+                                            type="number"
+                                            min={0}
+                                            step={1}
+                                            value={safeQty}
+                                            onChange={(event) => {
+                                              const next = Math.max(
+                                                0,
+                                                Math.floor(
+                                                  Number(event.target.value) ||
+                                                    0
+                                                )
+                                              );
+                                              updateDraft({
+                                                inventoryLevels:
+                                                  setClientStoreInventoryQty(
+                                                    draft.inventoryLevels,
+                                                    {
+                                                      colorId: variant.id || "",
+                                                      size: row.size,
+                                                      qty: next,
+                                                    }
+                                                  ),
+                                              });
+                                            }}
+                                            className={cn(
+                                              fieldClassName,
+                                              "mt-1 h-8 px-2 text-[13px] tabular-nums"
+                                            )}
+                                          />
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  ) : null}
+                </section>
+
+                <section className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[14px] font-semibold text-[#303030]">
+                      Product organization
+                    </p>
+                    <span
+                      className="inline-flex size-7 items-center justify-center rounded-md text-[#8a8a8a]"
+                      title="Type, vendor, collections, and tags used for storefront organization"
+                    >
+                      <Info className="size-3.5" />
+                    </span>
+                  </div>
+
+                  <div className="mt-4 space-y-4">
+                    <div>
+                      <Label className="text-[12px] font-medium text-[#616161]">
+                        Type
+                      </Label>
+                      <Select
+                        value={normalizeClientStoreProductKind(draft.productKind)}
+                        onValueChange={(value) => {
+                          if (value !== "apparel" && value !== "accessory") {
+                            return;
+                          }
+                          updateDraft({
+                            productKind: value,
+                            sizes: sizesForClientStoreProductKind(value),
+                          });
+                        }}
+                      >
+                        <SelectTrigger
+                          className={cn(
+                            fieldClassName,
+                            "mt-1.5 w-full justify-between"
+                          )}
+                        >
+                          <SelectValue>
+                            {normalizeClientStoreProductKind(draft.productKind) ===
+                            "accessory"
+                              ? "Accessory"
+                              : "Apparel"}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="apparel">Apparel</SelectItem>
+                          <SelectItem value="accessory">Accessory</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div>
+                      <Label
+                        htmlFor="product-brand-sidebar"
+                        className="text-[12px] font-medium text-[#616161]"
+                      >
+                        Vendor
+                      </Label>
+                      <Input
+                        id="product-brand-sidebar"
+                        value={draft.brand || ""}
+                        onChange={(e) =>
+                          updateDraft({ brand: e.target.value })
+                        }
+                        placeholder="Gildan"
+                        className={cn(fieldClassName, "mt-1.5")}
+                      />
+                    </div>
+
+                    <div className="border-t border-[#ebebeb] pt-4">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <p className="text-[12px] font-medium text-[#616161]">
+                          Collections
+                        </p>
+                        {onOpenCollections ? (
+                          <button
+                            type="button"
+                            onClick={onOpenCollections}
+                            className="text-[12px] font-medium text-brand-primary hover:underline"
+                          >
+                            Manage
+                          </button>
+                        ) : null}
+                      </div>
+                      {matchedCollections.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {matchedCollections.map((collection) => (
+                            <span
+                              key={collection.id}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#f1f1f1] px-2 py-1 text-[11px] font-medium text-[#303030]"
+                            >
+                              <Layers className="size-3 text-[#8a8a8a]" />
+                              {collection.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="rounded-lg border border-dashed border-[#e3e3e3] bg-[#fafafa] px-3 py-2.5 text-[12px] leading-relaxed text-[#8a8a8a]">
+                          {(draft.tags || []).length === 0
+                            ? "Add tags below so smart collections can pick this up."
+                            : "No collections match yet. Manage collections to add this product."}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="border-t border-[#ebebeb] pt-4">
+                      <Label
+                        htmlFor="product-tags"
+                        className="text-[12px] font-medium text-[#616161]"
+                      >
+                        Tags
+                      </Label>
+                      <div className="mt-1.5 rounded-lg border border-[#e3e3e3] bg-white px-2.5 py-2 focus-within:border-brand-primary/40 focus-within:ring-2 focus-within:ring-brand-primary/15">
+                        <div className="flex flex-wrap gap-1.5">
+                          {(draft.tags || []).map((tag) => (
+                            <span
+                              key={tag}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#f1f1f1] px-2 py-0.5 text-[11px] font-medium text-[#303030]"
+                            >
+                              {tag}
+                              <button
+                                type="button"
+                                className="rounded text-[#8a8a8a] hover:text-red-700"
+                                onClick={() => {
+                                  const next = (tagsRef.current || []).filter(
+                                    (entry) => entry !== tag
+                                  );
+                                  tagsRef.current = next;
+                                  updateDraft({ tags: next });
+                                }}
+                              >
+                                <X className="size-3" />
+                              </button>
+                            </span>
+                          ))}
+                          <input
+                            id="product-tags"
+                            value={tagDraft}
+                            onChange={(e) => setTagDraft(e.target.value)}
+                            onBlur={() => commitPendingTag()}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === ",") {
+                                e.preventDefault();
+                                commitPendingTag();
+                              } else if (
+                                e.key === "Backspace" &&
+                                !tagDraft &&
+                                tagsRef.current.length > 0
+                              ) {
+                                const next = tagsRef.current.slice(0, -1);
+                                tagsRef.current = next;
+                                updateDraft({ tags: next });
+                              }
+                            }}
+                            placeholder={
+                              (draft.tags || []).length
+                                ? "Add another…"
+                                : "e.g. t-shirts, hoodies"
+                            }
+                            className="min-w-[100px] flex-1 border-0 bg-transparent py-0.5 text-[13px] text-[#303030] outline-none placeholder:text-[#8a8a8a]"
+                          />
+                        </div>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-[#8a8a8a]">
+                        Press Enter to add. Save so smart collections can use
+                        these tags.
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                <section className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[14px] font-semibold text-[#303030]">
+                      Theme template
+                    </p>
+                    <Eye className="size-3.5 text-[#8a8a8a]" />
+                  </div>
+                  <div className="mt-3">
+                    <div
+                      className={cn(
+                        fieldClassName,
+                        "flex w-full items-center justify-between px-3 text-[#303030]"
+                      )}
+                      aria-label="Theme template"
+                    >
+                      <span>Default product</span>
+                      <ChevronDown className="size-4 text-[#8a8a8a]" />
+                    </div>
+                    <p className="mt-2 text-[12px] leading-relaxed text-[#8a8a8a]">
+                      Storefronts use the default product template from your
+                      theme. Custom templates are managed under Themes.
+                    </p>
+                  </div>
+                </section>
+              </aside>
+              </div>
             </div>
           )}
 

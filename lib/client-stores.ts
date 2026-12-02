@@ -1,12 +1,23 @@
 export type ClientStoreStatus = "draft" | "published" | "closed";
 
-/** Order = buy flow. Review = vote / include-pass. Show = browse-only catalog. */
+/** order = sale. review = company preview. show = browse-only promo site. */
 export type ClientStoreMode = "order" | "review" | "show";
 
 export type ClientStoreSellPriceMode = "markup" | "fixed";
 
 /** Apparel uses size runs; accessories are always One Size. */
 export type ClientStoreProductKind = "apparel" | "accessory";
+
+/** How the store fulfills this product for shoppers. */
+export type ClientStoreFulfillmentMode = "pod" | "warehouse";
+
+/** On-hand qty for one color × size cell (warehouse mode). */
+export type ClientStoreInventoryLevel = {
+  /** Color variant id; empty string when the product has no variants. */
+  colorId: string;
+  size: string;
+  qty: number;
+};
 
 export const CLIENT_STORE_ONE_SIZE = "One Size";
 
@@ -164,6 +175,15 @@ export type ClientStoreProduct = {
    * Resolved against total pieces of this product across sizes/colors.
    */
   priceBreaks?: ClientStorePriceBreak[];
+  /**
+   * pod = print on demand (no stock tracking).
+   * warehouse = sell from on-hand inventory by color × size.
+   */
+  fulfillmentMode?: ClientStoreFulfillmentMode;
+  /** Warehouse only: let shoppers order when a cell is at 0. */
+  allowBackorder?: boolean;
+  /** Warehouse on-hand levels keyed by color variant id + size. */
+  inventoryLevels?: ClientStoreInventoryLevel[];
   sortOrder: number;
   enabled: boolean;
 };
@@ -198,6 +218,11 @@ export type ClientStoreSettings = {
    * "shop" = tenant slug, "store" = store slug (always included).
    */
   publicUrlSegments?: ClientStorePublicUrlSegment[];
+  /**
+   * Optional storefront order-number prefix (e.g. ACME → ACME-12).
+   * When empty, FloPilot derives initials from the store name.
+   */
+  orderNumberPrefix?: string;
 };
 
 export type ClientStorePublicUrlSegment = "shop" | "store";
@@ -280,6 +305,8 @@ export type ClientStore = {
   /** Page builder sections + product collections. */
   theme?: import("./client-store-theme").ClientStoreTheme;
   settings: ClientStoreSettings;
+  /** Last issued storefront order sequence (PREFIX-{n}). */
+  orderNumberSeq?: number;
   createdAt: string;
   updatedAt: string;
   publishedAt?: string | null;
@@ -301,6 +328,13 @@ export type ClientStoreSubmissionStatus =
   | "converted"
   | "cancelled";
 
+/** Mirrored from the linked sales order for store Orders UI. */
+export type ClientStoreOrderFulfillmentStatus =
+  | "approved"
+  | "in_production"
+  | "ready_to_ship"
+  | "shipped";
+
 export type ClientStoreSubmissionItem = {
   productId: string;
   productName: string;
@@ -321,6 +355,22 @@ export type ClientStoreReviewDecisionRow = {
   mockupUrl?: string;
   decision: ClientStoreReviewDecision;
   note?: string;
+};
+
+export type ClientStoreSubmissionStaffNote = {
+  id: string;
+  content: string;
+  author: string;
+  timestamp: string;
+};
+
+export type ClientStoreSubmissionActivity = {
+  id: string;
+  type: string;
+  title: string;
+  detail?: string;
+  author?: string;
+  timestamp: string;
 };
 
 export type ClientStoreSubmission = {
@@ -358,10 +408,20 @@ export type ClientStoreSubmission = {
     applicationFeeCents?: number | null;
     platformFeePercent?: number | null;
   };
+  /** Internal shop notes on this storefront order. */
+  staffNotes?: ClientStoreSubmissionStaffNote[];
+  /** Timeline / audit trail for this storefront order. */
+  activity?: ClientStoreSubmissionActivity[];
   /** Set when converted into a FloPilot sales order */
   orderId?: string;
+  /** Storefront order number, e.g. ACME-12 */
   orderNumber?: string;
+  /** Linked production / sales order number, e.g. SO-1043 */
+  productionOrderNumber?: string;
   convertedAt?: string;
+  /** Production/shipping progress mirrored from the linked sales order. */
+  orderFulfillmentStatus?: ClientStoreOrderFulfillmentStatus;
+  orderFulfillmentUpdatedAt?: string;
   createdAt: string;
   updatedAt?: string;
 };
@@ -386,6 +446,9 @@ export type PublicClientStoreProduct = {
   minOrderQty?: number;
   setupFee?: number;
   priceBreaks?: ClientStorePriceBreak[];
+  fulfillmentMode?: ClientStoreFulfillmentMode;
+  allowBackorder?: boolean;
+  inventoryLevels?: ClientStoreInventoryLevel[];
 };
 
 export type ClientStoreEmployee = {
@@ -470,6 +533,117 @@ export const CLIENT_STORE_DEFAULT_SIZES = [
   "3XL",
   "4XL",
 ] as const;
+
+export function normalizeClientStoreFulfillmentMode(
+  value: unknown
+): ClientStoreFulfillmentMode {
+  return value === "warehouse" ? "warehouse" : "pod";
+}
+
+export function normalizeClientStoreInventoryLevels(
+  raw: unknown
+): ClientStoreInventoryLevel[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, ClientStoreInventoryLevel>();
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const colorId =
+      typeof (row as { colorId?: unknown }).colorId === "string"
+        ? (row as { colorId: string }).colorId.trim().slice(0, 64)
+        : "";
+    const size =
+      typeof (row as { size?: unknown }).size === "string"
+        ? (row as { size: string }).size.trim().slice(0, 16)
+        : "";
+    if (!size) continue;
+    const qty = Math.max(
+      0,
+      Math.floor(Number((row as { qty?: unknown }).qty) || 0)
+    );
+    byKey.set(`${colorId}::${size}`, { colorId, size, qty });
+  }
+  return [...byKey.values()].slice(0, 400);
+}
+
+export function resolveClientStoreInventoryColorId(
+  product: {
+    colorVariants?: ClientStoreColorVariant[] | null;
+  },
+  colorName?: string | null
+): string {
+  const variants = (product.colorVariants || []).filter(
+    (variant) => variant.enabled !== false && variant.name?.trim()
+  );
+  if (variants.length === 0) return "";
+  const requested = (colorName || "").trim().toLowerCase();
+  if (requested) {
+    const match = variants.find(
+      (variant) => variant.name.trim().toLowerCase() === requested
+    );
+    if (match?.id) return match.id;
+  }
+  return variants[0]?.id || "";
+}
+
+export function getClientStoreInventoryQty(
+  product: {
+    fulfillmentMode?: ClientStoreFulfillmentMode | null;
+    inventoryLevels?: ClientStoreInventoryLevel[] | null;
+    colorVariants?: ClientStoreColorVariant[] | null;
+  },
+  input: { colorId?: string | null; colorName?: string | null; size: string }
+): number {
+  if (
+    normalizeClientStoreFulfillmentMode(product.fulfillmentMode) !== "warehouse"
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const size = (input.size || "").trim();
+  if (!size) return 0;
+  const colorId =
+    (input.colorId || "").trim() ||
+    resolveClientStoreInventoryColorId(product, input.colorName);
+  const levels = normalizeClientStoreInventoryLevels(product.inventoryLevels);
+  const exact = levels.find(
+    (row) => row.colorId === colorId && row.size === size
+  );
+  if (exact) return exact.qty;
+  if (!colorId) {
+    const loose = levels.find((row) => !row.colorId && row.size === size);
+    if (loose) return loose.qty;
+  }
+  return 0;
+}
+
+export function setClientStoreInventoryQty(
+  levels: ClientStoreInventoryLevel[] | null | undefined,
+  input: { colorId: string; size: string; qty: number }
+): ClientStoreInventoryLevel[] {
+  const size = (input.size || "").trim();
+  if (!size) return normalizeClientStoreInventoryLevels(levels);
+  const colorId = (input.colorId || "").trim().slice(0, 64);
+  const qty = Math.max(0, Math.floor(Number(input.qty) || 0));
+  const next = normalizeClientStoreInventoryLevels(levels).filter(
+    (row) => !(row.colorId === colorId && row.size === size)
+  );
+  next.push({ colorId, size, qty });
+  return next.slice(0, 400);
+}
+
+export function sumClientStoreInventory(product: {
+  fulfillmentMode?: ClientStoreFulfillmentMode | null;
+  inventoryLevels?: ClientStoreInventoryLevel[] | null;
+}): number {
+  if (
+    normalizeClientStoreFulfillmentMode(product.fulfillmentMode) !== "warehouse"
+  ) {
+    return 0;
+  }
+  return normalizeClientStoreInventoryLevels(product.inventoryLevels).reduce(
+    (sum, row) => sum + row.qty,
+    0
+  );
+}
 
 export function normalizeClientStoreProductKind(
   value: unknown
@@ -655,10 +829,42 @@ export function clientStoreStatusLabel(status: ClientStoreStatus): string {
   return "Draft";
 }
 
+export const CLIENT_STORE_MODE_OPTIONS: {
+  value: ClientStoreMode;
+  /** Short label for lists, the sidebar, and the overview. */
+  label: string;
+  title: string;
+  body: string;
+}[] = [
+  {
+    value: "order",
+    label: "Sale",
+    title: "Sale store",
+    body: "Shoppers pick sizes and buy. Prices stay on, and checkout takes a card when Stripe is connected.",
+  },
+  {
+    value: "review",
+    label: "Review",
+    title: "Review store",
+    body: "A preview for a company. They browse the products you attach and mark include or pass.",
+  },
+  {
+    value: "show",
+    label: "Promo",
+    title: "Promo store",
+    body: "A browse-only promo site. Visitors see the catalog, with no cart and no votes.",
+  },
+];
+
+export function clientStoreModeOption(mode?: ClientStoreMode) {
+  return (
+    CLIENT_STORE_MODE_OPTIONS.find((option) => option.value === mode) ||
+    CLIENT_STORE_MODE_OPTIONS[0]!
+  );
+}
+
 export function clientStoreModeLabel(mode?: ClientStoreMode): string {
-  if (mode === "review") return "Review";
-  if (mode === "show") return "Show";
-  return "Order";
+  return clientStoreModeOption(mode).label;
 }
 
 export function isClientStoreReviewMode(store?: {
@@ -683,6 +889,101 @@ export function clientStoreReviewPhaseLabel(
   phase?: ClientStoreReviewPhase
 ): string {
   return phase === "voting" ? "Voting" : "Selection";
+}
+
+/**
+ * Map a staff ClientStore into the public storefront payload for preview.
+ * Unlocks password / employee gates and treats the store as open so drafts
+ * can be browsed end-to-end inside the staff preview chrome.
+ */
+export function clientStoreToPublicPreview(
+  store: ClientStore
+): PublicClientStore {
+  const mode = store.mode === "review" || store.mode === "show" ? store.mode : "order";
+  const showPrices =
+    mode === "order" ? true : store.settings?.showPrices === true;
+
+  return {
+    shareId: store.shareId,
+    name: store.name,
+    slug: store.slug,
+    status: store.status,
+    mode,
+    headline: store.headline,
+    description: store.description,
+    shareTitle: store.shareTitle,
+    shareDescription: store.shareDescription,
+    shareImageUrl: store.shareImageUrl,
+    logoUrl: store.logoUrl,
+    accentColorKey: store.accentColorKey,
+    heroImageUrl: store.heroImageUrl,
+    company: store.company,
+    customerName: store.customerName,
+    opensAt: store.opensAt,
+    closesAt: store.closesAt,
+    passwordProtected: false,
+    employeeAccessRequired: false,
+    unlocked: true,
+    isOpen: true,
+    closedReason: null,
+    paymentsEnabled: false,
+    settings: {
+      ...store.settings,
+      showPrices,
+      collectEmail: store.settings?.collectEmail !== false,
+      collectPhone: store.settings?.collectPhone === true,
+      collectShippingAddress: store.settings?.collectShippingAddress === true,
+      requireEmployeeAccess: false,
+    },
+    products: (store.products || [])
+      .filter((product) => product.enabled)
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((product) => ({
+        id: product.id,
+        name: product.name,
+        description: product.description,
+        insights: product.insights,
+        brand: product.brand,
+        color: product.color,
+        colors: product.colors,
+        colorVariants: (product.colorVariants || [])
+          .filter((variant) => variant.enabled !== false)
+          .map((variant) => ({
+            ...variant,
+            enabled: true,
+          })),
+        productKind: product.productKind,
+        sizes: (product.sizes || []).filter((row) => row.enabled),
+        mockupUrl: product.mockupUrl,
+        galleryUrls: product.galleryUrls,
+        tags: product.tags || [],
+        sellPrice: showPrices ? product.sellPrice : undefined,
+        decorationType: product.decorationType,
+        decorationLocations: product.decorationLocations || [],
+        minOrderQty:
+          Number(product.minOrderQty) > 0
+            ? Math.floor(Number(product.minOrderQty))
+            : undefined,
+        setupFee:
+          Number(product.setupFee) > 0 ? Number(product.setupFee) : undefined,
+        priceBreaks:
+          showPrices && Array.isArray(product.priceBreaks)
+            ? product.priceBreaks
+            : undefined,
+        fulfillmentMode: product.fulfillmentMode,
+        allowBackorder: product.allowBackorder,
+        inventoryLevels: product.inventoryLevels,
+      })),
+    theme: store.theme,
+    voteSummary: store.voteSummary,
+    employee: null,
+  };
+}
+
+/** Staff-only preview route for a client store (works for drafts). */
+export function clientStoreStaffPreviewPath(storeId: string): string {
+  return `/app/stores/${encodeURIComponent(storeId)}/preview`;
 }
 
 /**
@@ -734,6 +1035,68 @@ export function normalizeClientStoreSlug(value: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
+}
+
+/** "Acme Team Store" → "ATS"; single word uses up to 4 letters. */
+export function deriveClientStoreOrderNumberPrefix(name?: string | null): string {
+  const words = String(name || "")
+    .trim()
+    .split(/[^a-zA-Z0-9]+/)
+    .map((word) => word.replace(/[^a-zA-Z0-9]/g, ""))
+    .filter(Boolean);
+  if (words.length >= 2) {
+    const acronym = words
+      .map((word) => word[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 6);
+    if (acronym.length >= 2) return acronym;
+  }
+  if (words.length === 1) {
+    const compact = words[0].toUpperCase().slice(0, 4);
+    if (compact) return compact;
+  }
+  return "CS";
+}
+
+export function normalizeClientStoreOrderNumberPrefix(
+  raw?: string | null
+): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 8);
+}
+
+export function resolveClientStoreOrderNumberPrefix(
+  store?:
+    | Pick<ClientStore, "name" | "settings">
+    | { name?: string; settings?: { orderNumberPrefix?: string } }
+    | null
+): string {
+  const custom = normalizeClientStoreOrderNumberPrefix(
+    store?.settings?.orderNumberPrefix
+  );
+  if (custom) return custom;
+  return deriveClientStoreOrderNumberPrefix(store?.name);
+}
+
+/** Prefer stored storefront number; otherwise PREFIX + id tail. */
+export function clientStoreOrderLabel(
+  submission: Pick<
+    ClientStoreSubmission,
+    "id" | "orderNumber" | "storeName"
+  >,
+  store?: Pick<ClientStore, "name" | "settings"> | null
+): string {
+  if (submission.orderNumber) return submission.orderNumber;
+  const prefix = resolveClientStoreOrderNumberPrefix(
+    store || { name: submission.storeName }
+  );
+  const tail = submission.id.replace(/^.*?([a-z0-9]{4,})$/i, "$1").slice(-4);
+  return `${prefix}-${String(tail || "0001").toUpperCase()}`;
 }
 
 /**

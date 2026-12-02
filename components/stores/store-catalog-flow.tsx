@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -8,12 +8,28 @@ import {
   Loader2,
   Package,
   Plus,
+  Search,
   Trash2,
   Upload,
+  Wand2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import type { ClientStoreColorVariant, ClientStoreSizeOption } from "@/lib/client-stores";
 import { readStoreMockupDataUrl } from "@/lib/artwork-preview";
+import {
+  dashboardGhostButtonClass,
+  dashboardInsetSurfaceClass,
+  dashboardTaskDetailClass,
+  dashboardTaskTitleClass,
+} from "@/lib/dashboard-styles";
 import type {
   SupplierColorVariant,
   SupplierStyleDetail,
@@ -32,23 +48,47 @@ function seedMockups(color: SupplierColorVariant): string[] {
   return urls.slice(0, 2);
 }
 
+/**
+ * Keep pristine supplier blanks separate from composed mockups so the builder
+ * can re-edit / apply-to-all without stacking art on decorated images.
+ */
+export function ensureBlankMockups(
+  variants: ClientStoreColorVariant[]
+): ClientStoreColorVariant[] {
+  return variants.map((variant) => {
+    if ((variant.blankMockupUrls || []).some((url) => Boolean(url?.trim()))) {
+      return variant;
+    }
+    const blanks = [...(variant.mockupUrls || [])];
+    return blanks.some(Boolean)
+      ? { ...variant, blankMockupUrls: blanks }
+      : variant;
+  });
+}
+
 export function buildVariantsFromSelection(
   style: SupplierStyleDetail,
   selectedKeys: Set<string>
 ): ClientStoreColorVariant[] {
   return style.colors
     .filter((color) => selectedKeys.has(colorKey(color)))
-    .map((color, index) => ({
-      id: `cvar-${color.colorCode || index}-${color.colorName}`
-        .replace(/\s+/g, "-")
-        .slice(0, 64),
-      name: color.colorName,
-      colorCode: color.colorCode || undefined,
-      colorHex: color.colorHex || undefined,
-      swatchUrl: color.colorSwatchImageUrl || undefined,
-      enabled: true,
-      mockupUrls: seedMockups(color),
-    }));
+    .map((color, index) => {
+      const mockupUrls = seedMockups(color);
+      return {
+        id: `cvar-${color.colorCode || index}-${color.colorName}`
+          .replace(/\s+/g, "-")
+          .slice(0, 64),
+        name: color.colorName,
+        colorCode: color.colorCode || undefined,
+        colorHex: color.colorHex || undefined,
+        swatchUrl: color.colorSwatchImageUrl || undefined,
+        enabled: true,
+        mockupUrls,
+        // Seed blanks immediately so Mockup builder can apply placement
+        // across colors even before the first studio save.
+        blankMockupUrls: [...mockupUrls],
+      };
+    });
 }
 
 export function collectSizesFromColors(
@@ -157,6 +197,23 @@ export function StoreCatalogConfigureStep({
     const first = styleDetail.colors[0];
     return first ? colorKey(first) : "";
   });
+  const [colorQuery, setColorQuery] = useState("");
+
+  const filteredColors = useMemo(() => {
+    const q = colorQuery.trim().toLowerCase();
+    if (!q) return styleDetail.colors;
+    return styleDetail.colors.filter((color) => {
+      const haystack = [
+        color.colorName,
+        color.colorCode,
+        color.colorHex,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [styleDetail.colors, colorQuery]);
 
   const focusColor =
     styleDetail.colors.find((color) => colorKey(color) === focusKey) ||
@@ -173,6 +230,7 @@ export function StoreCatalogConfigureStep({
 
   const selectedCount = selectedKeys.size;
   const enabledSizeCount = sizes.filter((row) => row.enabled).length;
+  const showingFiltered = colorQuery.trim().length > 0;
 
   const toggleColor = (color: SupplierColorVariant) => {
     const key = colorKey(color);
@@ -188,9 +246,11 @@ export function StoreCatalogConfigureStep({
   };
 
   const selectAllColors = () => {
-    onSelectedKeysChange(
-      new Set(styleDetail.colors.map((color) => colorKey(color)))
-    );
+    const source = showingFiltered ? filteredColors : styleDetail.colors;
+    if (source.length === 0) return;
+    const next = new Set(selectedKeys);
+    for (const color of source) next.add(colorKey(color));
+    onSelectedKeysChange(next);
   };
 
   const selectSizeRange = (from: string, to: string) => {
@@ -261,48 +321,84 @@ export function StoreCatalogConfigureStep({
                   Select every color shoppers can choose on this product.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={selectAllColors}
-                className="text-[12px] font-medium text-brand-primary hover:underline"
-              >
-                Select all
-              </button>
+              <div className="flex items-center gap-3">
+                <p className="text-[11px] tabular-nums text-[#8a8a8a]">
+                  {showingFiltered
+                    ? `${filteredColors.length} of ${styleDetail.colors.length}`
+                    : `${styleDetail.colors.length} colors`}
+                </p>
+                <button
+                  type="button"
+                  onClick={selectAllColors}
+                  disabled={filteredColors.length === 0}
+                  className="text-[12px] font-medium text-brand-primary hover:underline disabled:pointer-events-none disabled:opacity-40"
+                >
+                  {showingFiltered ? "Select matches" : "Select all"}
+                </button>
+              </div>
             </div>
-            <div className="flex max-h-48 flex-wrap gap-2 overflow-y-auto">
-              {styleDetail.colors.map((color) => {
-                const key = colorKey(color);
-                const selected = selectedKeys.has(key);
-                const focused = focusKey === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => toggleColor(color)}
-                    onMouseEnter={() => setFocusKey(key)}
-                    className={cn(
-                      "inline-flex max-w-full items-center gap-2 rounded-full border px-2.5 py-1.5 text-left text-[12px] transition-colors",
-                      selected
-                        ? "border-brand-primary bg-[#eef1ff] text-[#121a2e]"
-                        : "border-[#e3e3e3] bg-white text-[#616161] hover:border-[#c9d7ef]",
-                      focused && selected && "ring-2 ring-brand-primary/20"
-                    )}
-                  >
-                    <span
-                      className="size-4 shrink-0 rounded-full border border-[#d4d4d4] bg-cover bg-center"
-                      style={{
-                        backgroundColor: color.colorHex || "#f3f3f3",
-                        backgroundImage: color.colorSwatchImageUrl
-                          ? `url(${color.colorSwatchImageUrl})`
-                          : undefined,
-                      }}
-                    />
-                    <span className="truncate font-medium">{color.colorName}</span>
-                    {selected ? <Check className="size-3.5 shrink-0" /> : null}
-                  </button>
-                );
-              })}
+            <div className="relative mb-3">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[#8a8a8a]" />
+              <Input
+                value={colorQuery}
+                onChange={(event) => setColorQuery(event.target.value)}
+                placeholder="Search colors…"
+                className="h-9 rounded-lg border-[#e3e3e3] bg-[#fafafa] pl-8 pr-8 text-[13px] focus-visible:bg-white"
+              />
+              {colorQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setColorQuery("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[#8a8a8a] hover:bg-[#f3f3f3] hover:text-[#303030]"
+                  aria-label="Clear color search"
+                >
+                  <X className="size-3.5" />
+                </button>
+              ) : null}
             </div>
+            {filteredColors.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-[#e3e3e3] bg-[#fafafa] px-3 py-4 text-center text-[13px] text-[#8a8a8a]">
+                No colors match “{colorQuery.trim()}”.
+              </p>
+            ) : (
+              <div className="flex max-h-52 flex-wrap gap-2 overflow-y-auto">
+                {filteredColors.map((color) => {
+                  const key = colorKey(color);
+                  const selected = selectedKeys.has(key);
+                  const focused = focusKey === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleColor(color)}
+                      onMouseEnter={() => setFocusKey(key)}
+                      className={cn(
+                        "inline-flex max-w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] transition-colors",
+                        selected
+                          ? "border-brand-primary bg-[#eef1ff] text-[#303030] ring-2 ring-brand-primary/30"
+                          : focused
+                            ? "border-[#c9d7ef] bg-white text-[#303030]"
+                            : "border-[#e3e3e3] bg-white text-[#616161] hover:border-[#c9d7ef]"
+                      )}
+                    >
+                      <span
+                        className="size-4 shrink-0 rounded-[3px] border border-black/10"
+                        style={{
+                          backgroundColor: color.colorHex || "#f3f3f3",
+                        }}
+                      />
+                      <span className="truncate font-medium">
+                        {color.colorName}
+                      </span>
+                      {selected ? (
+                        <Check className="size-3.5 shrink-0 text-brand-primary" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <p className="mt-3 text-[12px] text-[#8a8a8a]">
               {selectedCount} color{selectedCount === 1 ? "" : "s"} selected
               {focusColor ? ` · Previewing ${focusColor.colorName}` : ""}
@@ -414,12 +510,15 @@ export function StoreCatalogMockupsStep({
   onVariantsChange,
   onBack,
   onError,
+  onOpenMockupBuilder,
   backLabel = "Back to colors & sizes",
 }: {
   variants: ClientStoreColorVariant[];
   onVariantsChange: (next: ClientStoreColorVariant[]) => void;
   onBack: () => void;
   onError: (message: string | null) => void;
+  /** Opens the in-app mockup builder with these color blanks preloaded. */
+  onOpenMockupBuilder?: () => void;
   backLabel?: string;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -428,12 +527,22 @@ export function StoreCatalogMockupsStep({
     slot: number;
   } | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [activeVariantId, setActiveVariantId] = useState(
-    variants[0]?.id || ""
-  );
+  const [activeVariantId, setActiveVariantId] = useState("");
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const activeVariant =
-    variants.find((variant) => variant.id === activeVariantId) || variants[0];
+    variants.find((variant) => variant.id === activeVariantId) || null;
+  const pendingDeleteVariant =
+    variants.find((variant) => variant.id === pendingDeleteId) || null;
+
+  useEffect(() => {
+    if (
+      activeVariantId &&
+      !variants.some((variant) => variant.id === activeVariantId)
+    ) {
+      setActiveVariantId("");
+    }
+  }, [variants, activeVariantId]);
 
   const slotCount = useMemo(() => {
     const max = Math.max(
@@ -457,6 +566,22 @@ export function StoreCatalogMockupsStep({
           : variant
       )
     );
+  };
+
+  const confirmDeleteColor = () => {
+    if (!pendingDeleteId) return;
+    if (variants.length <= 1) {
+      onError("Keep at least one color on this product.");
+      setPendingDeleteId(null);
+      return;
+    }
+    const next = variants.filter((variant) => variant.id !== pendingDeleteId);
+    onVariantsChange(next);
+    if (activeVariantId === pendingDeleteId) {
+      setActiveVariantId("");
+    }
+    setPendingDeleteId(null);
+    onError(null);
   };
 
   const handleFile = async (file: File | null) => {
@@ -505,34 +630,84 @@ export function StoreCatalogMockupsStep({
           Assign mockups by color
         </h3>
         <p className="mt-1 text-[13px] leading-relaxed text-[#5a6478]">
-          Upload a front (and optional back) mockup for each color. Supplier blank
-          images are prefilled so you can replace them with decorated art.
+          Supplier blanks are prefilled for each selected color. Use Mockup
+          builder to place a logo once and apply it across every color — or
+          upload finished mockups manually below.
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {variants.map((variant) => (
-          <button
-            key={variant.id}
-            type="button"
-            onClick={() => setActiveVariantId(variant.id)}
-            className={cn(
-              "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors",
-              activeVariant?.id === variant.id
-                ? "border-brand-primary bg-[#eef1ff] text-[#121a2e]"
-                : "border-[#e3e3e3] bg-white text-[#616161] hover:border-[#c9d7ef]"
-            )}
-          >
-            <span
-              className="size-3.5 rounded-full border border-[#d4d4d4]"
-              style={{ backgroundColor: variant.colorHex || "#e5e5e5" }}
-            />
-            {variant.name}
-            <span className="tabular-nums text-[#8a8a8a]">
-              {(variant.mockupUrls || []).filter(Boolean).length}
-            </span>
-          </button>
-        ))}
+      {onOpenMockupBuilder ? (
+        <div className="overflow-hidden rounded-xl border border-brand-primary/25 bg-gradient-to-br from-[#eef1ff] via-white to-[#f7f8fc] p-4 sm:p-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-brand-primary/20 bg-white/80 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-brand-primary">
+                <Wand2 className="size-3" />
+                Recommended
+              </div>
+              <h4 className="text-[15px] font-semibold text-[#121a2e]">
+                Build decorated mockups in FloPilot
+              </h4>
+              <p className="max-w-xl text-[13px] leading-relaxed text-[#5a6478]">
+                Pull in these garment photos, upload your logo, clean the
+                background, place and position the art, then apply the same
+                placement to every color — no Canva export needed.
+              </p>
+            </div>
+            <Button
+              type="button"
+              className="h-10 shrink-0 rounded-lg bg-brand-primary px-4 text-[13px] font-semibold text-white hover:bg-brand-primary/90"
+              onClick={onOpenMockupBuilder}
+            >
+              <Wand2 className="size-3.5" />
+              Use mockup builder
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[12px] text-[#8a8a8a]">
+            Click a color to assign mockups. Right-click to remove a color.
+          </p>
+          <p className="text-[11px] tabular-nums text-[#8a8a8a]">
+            {variants.length} color{variants.length === 1 ? "" : "s"}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {variants.map((variant) => {
+            const selected = activeVariant?.id === variant.id;
+            const mockupCount = (variant.mockupUrls || []).filter(Boolean).length;
+            return (
+              <button
+                key={variant.id}
+                type="button"
+                onClick={() =>
+                  setActiveVariantId((current) =>
+                    current === variant.id ? "" : variant.id
+                  )
+                }
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setPendingDeleteId(variant.id);
+                }}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] font-medium transition-colors",
+                  selected
+                    ? "border-brand-primary bg-[#eef1ff] text-[#303030] ring-2 ring-brand-primary/30"
+                    : "border-[#e3e3e3] bg-white text-[#616161] hover:border-[#c9d7ef]"
+                )}
+              >
+                <span
+                  className="size-4 shrink-0 rounded-[3px] border border-black/10"
+                  style={{ backgroundColor: variant.colorHex || "#e5e5e5" }}
+                />
+                <span className="truncate">{variant.name}</span>
+                <span className="tabular-nums text-[#8a8a8a]">{mockupCount}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {activeVariant ? (
@@ -641,7 +816,17 @@ export function StoreCatalogMockupsStep({
             )}
           </div>
         </div>
-      ) : null}
+      ) : (
+        <div className="rounded-xl border border-dashed border-[#e3e3e3] bg-white px-4 py-10 text-center">
+          <p className="text-[14px] font-medium text-[#303030]">
+            Choose a color to edit mockups
+          </p>
+          <p className="mx-auto mt-1 max-w-sm text-[13px] leading-relaxed text-[#8a8a8a]">
+            Select a color above to upload or replace mockups. Right-click any
+            color if you want to remove it from this product.
+          </p>
+        </div>
+      )}
 
       <input
         ref={fileInputRef}
@@ -653,6 +838,89 @@ export function StoreCatalogMockupsStep({
           e.target.value = "";
         }}
       />
+
+      <Dialog
+        open={Boolean(pendingDeleteVariant)}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteId(null);
+        }}
+      >
+        <DialogContent
+          showCloseButton
+          className="gap-0 overflow-hidden p-0 sm:max-w-md"
+        >
+          <DialogHeader className="border-b border-[#ebebeb] px-5 py-4">
+            <DialogTitle className={dashboardTaskTitleClass}>
+              Remove color?
+            </DialogTitle>
+            <p className={dashboardTaskDetailClass}>
+              This removes the color and any mockups assigned to it from this
+              product. You can add it again from Colors & sizes.
+            </p>
+          </DialogHeader>
+
+          {pendingDeleteVariant ? (
+            <div className="px-5 py-4">
+              <div
+                className={cn(
+                  dashboardInsetSurfaceClass,
+                  "flex items-center gap-3 px-4 py-3"
+                )}
+              >
+                <span
+                  className="size-9 shrink-0 rounded-md border border-black/10"
+                  style={{
+                    backgroundColor:
+                      pendingDeleteVariant.colorHex || "#e5e5e5",
+                  }}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-[#303030]">
+                    {pendingDeleteVariant.name}
+                  </p>
+                  <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
+                    {(pendingDeleteVariant.mockupUrls || []).filter(Boolean)
+                      .length || 0}{" "}
+                    mockup
+                    {(pendingDeleteVariant.mockupUrls || []).filter(Boolean)
+                      .length === 1
+                      ? ""
+                      : "s"}
+                    {pendingDeleteVariant.colorCode
+                      ? ` · ${pendingDeleteVariant.colorCode}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              {variants.length <= 1 ? (
+                <p className="mt-3 text-[12px] text-[#8f1f1f]">
+                  Keep at least one color on this product.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="flex justify-end gap-2 border-t border-[#ebebeb] bg-[#fafafa] px-5 py-4">
+            <Button
+              type="button"
+              variant="ghost"
+              className={cn(dashboardGhostButtonClass, "h-9")}
+              onClick={() => setPendingDeleteId(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={variants.length <= 1}
+              className="h-9 rounded-lg bg-[#c0392b] px-4 text-[13px] font-medium text-white hover:bg-[#a93226] focus-visible:ring-[#c0392b]/30 disabled:opacity-40"
+              onClick={confirmDeleteColor}
+            >
+              <Trash2 className="size-3.5" />
+              Remove color
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
