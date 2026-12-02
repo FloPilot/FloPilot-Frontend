@@ -904,7 +904,8 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           ...store.settings,
           orderInstructions: orderInstructions.trim() || undefined,
           orderNumberPrefix:
-            normalizeClientStoreOrderNumberPrefix(orderNumberPrefix) || null,
+            normalizeClientStoreOrderNumberPrefix(orderNumberPrefix) ||
+            undefined,
           reviewPrompt: reviewPrompt.trim() || undefined,
           reviewPhase,
           showPrices,

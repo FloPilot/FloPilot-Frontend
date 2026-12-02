@@ -959,10 +959,7 @@ export function StoreCustomizeBuilder({
                   setLibraryOpen(false);
                   setFocus({ kind: "header" });
                 }}
-                className={cn(
-                  "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[#303030] hover:bg-[#f6f6f7]",
-                  focus.kind === "header" && "bg-[#f1f1f1]"
-                )}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[#303030] hover:bg-[#f6f6f7]"
               >
                 <Menu className="size-3.5 shrink-0 text-[#616161]" />
                 <span className="min-w-0 flex-1 truncate">Header</span>
@@ -1044,10 +1041,7 @@ export function StoreCustomizeBuilder({
               <button
                 type="button"
                 onClick={openFooter}
-                className={cn(
-                  "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[#303030] hover:bg-[#f6f6f7]",
-                  focus.kind === "footer" && "bg-[#f1f1f1]"
-                )}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[#303030] hover:bg-[#f6f6f7]"
               >
                 <Menu className="size-3.5 shrink-0 text-[#616161]" />
                 <span className="min-w-0 flex-1 truncate">Footer</span>
