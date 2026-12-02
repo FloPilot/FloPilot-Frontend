@@ -330,6 +330,47 @@ export type StoreThemeCorner = "square" | "rounded" | "pill";
 export type StoreThemeCardRadius = "square" | "rounded" | "large";
 export type StoreThemeMotion = "full" | "reduced";
 
+/** Checkout page copy/layout knobs (Plus One–style full-page checkout). */
+export type StoreThemeCheckout = {
+  heading: string;
+  subheading: string;
+  payButtonLabel: string;
+  showOrderInstructions: boolean;
+  showSecureBadge: boolean;
+};
+
+export const DEFAULT_THEME_CHECKOUT: StoreThemeCheckout = {
+  heading: "Almost there",
+  subheading:
+    "Confirm contact and shipping, then pay with your card on this page.",
+  payButtonLabel: "",
+  showOrderInstructions: true,
+  showSecureBadge: true,
+};
+
+export function normalizeThemeCheckout(value: unknown): StoreThemeCheckout {
+  const raw =
+    value && typeof value === "object"
+      ? (value as Partial<StoreThemeCheckout>)
+      : {};
+  return {
+    heading:
+      typeof raw.heading === "string" && raw.heading.trim()
+        ? raw.heading.trim().slice(0, 80)
+        : DEFAULT_THEME_CHECKOUT.heading,
+    subheading:
+      typeof raw.subheading === "string" && raw.subheading.trim()
+        ? raw.subheading.trim().slice(0, 200)
+        : DEFAULT_THEME_CHECKOUT.subheading,
+    payButtonLabel:
+      typeof raw.payButtonLabel === "string"
+        ? raw.payButtonLabel.trim().slice(0, 60)
+        : "",
+    showOrderInstructions: raw.showOrderInstructions !== false,
+    showSecureBadge: raw.showSecureBadge !== false,
+  };
+}
+
 /** Global theme settings, edited from the theme editor settings panel. */
 export type StoreThemeDesign = {
   headingFont: StoreThemeFont;
@@ -340,6 +381,7 @@ export type StoreThemeDesign = {
   pillRadius: StoreThemeCorner;
   inputRadius: StoreThemeCorner;
   motion: StoreThemeMotion;
+  checkout: StoreThemeCheckout;
 };
 
 export const DEFAULT_THEME_DESIGN: StoreThemeDesign = {
@@ -351,6 +393,7 @@ export const DEFAULT_THEME_DESIGN: StoreThemeDesign = {
   pillRadius: "rounded",
   inputRadius: "rounded",
   motion: "full",
+  checkout: DEFAULT_THEME_CHECKOUT,
 };
 
 function pickCorner(
@@ -385,6 +428,7 @@ export function normalizeThemeDesign(value: unknown): StoreThemeDesign {
     pillRadius: pickCorner(raw.pillRadius),
     inputRadius: pickCorner(raw.inputRadius),
     motion: raw.motion === "reduced" ? "reduced" : "full",
+    checkout: normalizeThemeCheckout(raw.checkout),
   };
 }
 

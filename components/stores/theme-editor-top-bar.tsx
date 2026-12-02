@@ -1,6 +1,15 @@
 "use client";
 
-import { Check, ChevronDown, Home, Loader2, Monitor, Settings, Smartphone } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Eye,
+  Home,
+  Loader2,
+  Monitor,
+  Settings,
+  Smartphone,
+} from "lucide-react";
 import { useStaffUnsavedChanges } from "@/components/layout/staff-unsaved-changes-provider";
 import { useThemeEditorChrome } from "@/components/stores/theme-editor-chrome-context";
 import {
@@ -113,6 +122,17 @@ export function ThemeEditorTopBar() {
       </div>
 
       <div className="flex items-center justify-end gap-2">
+        {chrome?.previewPath ? (
+          <a
+            href={chrome.previewPath}
+            target="_blank"
+            rel="noreferrer"
+            className="hidden h-8 items-center gap-1.5 rounded-lg border border-[#e3e3e3] bg-white px-2.5 text-[13px] font-medium text-[#303030] hover:bg-[#fafafa] sm:inline-flex"
+          >
+            <Eye className="size-3.5 text-[#616161]" />
+            Try shopping
+          </a>
+        ) : null}
         <div className="flex rounded-lg border border-[#e3e3e3] p-0.5">
           <button
             type="button"

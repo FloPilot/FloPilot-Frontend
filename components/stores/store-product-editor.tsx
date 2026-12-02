@@ -2278,6 +2278,30 @@ export function StoreProductEditor({
                 title="Variants"
                 description="Colors shoppers can pick, mockups attached to each, and the size run."
               >
+                {enabledColorVariants.length > 1 ? (
+                  <label className="mb-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#e3e3e3] bg-[#fafafa] px-3.5 py-3">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 size-4 rounded border-[#c9cccf]"
+                      checked={draft.listColorsSeparately === true}
+                      onChange={(event) =>
+                        updateDraft({
+                          listColorsSeparately: event.target.checked,
+                        })
+                      }
+                    />
+                    <span>
+                      <span className="block text-[13px] font-medium text-[#303030]">
+                        List each color as its own product
+                      </span>
+                      <span className="mt-0.5 block text-[12px] leading-relaxed text-[#8a8a8a]">
+                        Show Bay, Grey, and other colors as separate cards on
+                        the storefront. Shoppers still buy the same product —
+                        inventory, pricing, and orders stay together.
+                      </span>
+                    </span>
+                  </label>
+                ) : null}
                 {enabledColorVariants.length > 0 ? (
                   <div className="mb-4 divide-y divide-[#ebebeb] overflow-hidden rounded-xl border border-[#e3e3e3]">
                     {enabledColorVariants.map((variant) => {

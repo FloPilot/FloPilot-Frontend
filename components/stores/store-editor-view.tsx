@@ -47,6 +47,7 @@ import {
   useStoreEditorNav,
   type StoreEditorTab,
 } from "@/components/stores/store-editor-nav-context";
+import { ConnectStripeForSaleStoreDialog } from "@/components/stores/connect-stripe-for-sale-store-dialog";
 import { StoreCollectionsPanel } from "@/components/stores/store-collections-panel";
 import { StoreAnalyticsPanel } from "@/components/stores/store-analytics-panel";
 import { StoreBatchProductionDialog } from "@/components/stores/store-batch-production-dialog";
@@ -104,6 +105,7 @@ import {
   type ClientStoreProduct,
   type ClientStorePublicUrlSegment,
   type ClientStoreReviewPhase,
+  type ClientStoreShippingMode,
   type ClientStoreSubmission,
 } from "@/lib/client-stores";
 import { supplierProviderLabel } from "@/lib/supplier-integrations";
@@ -179,6 +181,7 @@ type StoreDraftSnapshotInput = {
   privateMode: boolean;
   collectEmail: boolean;
   collectPhone: boolean;
+  shippingMode: ClientStoreShippingMode;
   collectShippingAddress: boolean;
   requireEmployeeAccess: boolean;
   orderInstructions: string;
@@ -210,6 +213,7 @@ function serializeStoreDraft(input: StoreDraftSnapshotInput): string {
     privateMode: input.privateMode,
     collectEmail: input.collectEmail,
     collectPhone: input.collectPhone,
+    shippingMode: input.shippingMode,
     collectShippingAddress: input.collectShippingAddress,
     requireEmployeeAccess: input.requireEmployeeAccess,
     orderInstructions: input.orderInstructions.trim(),
@@ -336,6 +340,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   );
   const [stripeReady, setStripeReady] = useState(false);
   const [stripeLoading, setStripeLoading] = useState(true);
+  const [stripePublishPromptOpen, setStripePublishPromptOpen] = useState(false);
 
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -355,7 +360,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   const [privateMode, setPrivateMode] = useState(false);
   const [collectEmail, setCollectEmail] = useState(true);
   const [collectPhone, setCollectPhone] = useState(false);
-  const [collectShippingAddress, setCollectShippingAddress] = useState(false);
+  const [shippingMode, setShippingMode] =
+    useState<ClientStoreShippingMode>("bulk_ship_pickup");
+  const collectShippingAddress = shippingMode === "direct_to_customer";
   const [requireEmployeeAccess, setRequireEmployeeAccess] = useState(false);
   const [orderInstructions, setOrderInstructions] = useState("");
   const [orderNumberPrefix, setOrderNumberPrefix] = useState("");
@@ -408,8 +415,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       );
       const nextCollectEmail = storeRes.store.settings?.collectEmail !== false;
       const nextCollectPhone = storeRes.store.settings?.collectPhone === true;
+      const nextShippingMode: ClientStoreShippingMode =
+        storeRes.store.settings?.shippingMode === "direct_to_customer" ||
+        storeRes.store.settings?.collectShippingAddress === true
+          ? "direct_to_customer"
+          : "bulk_ship_pickup";
       const nextCollectShippingAddress =
-        storeRes.store.settings?.collectShippingAddress === true;
+        nextShippingMode === "direct_to_customer";
       const nextRequireEmployeeAccess =
         storeRes.store.settings?.requireEmployeeAccess === true;
       const nextPageBackgroundColor =
@@ -439,7 +451,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       setPrivateMode(nextPrivateMode);
       setCollectEmail(nextCollectEmail);
       setCollectPhone(nextCollectPhone);
-      setCollectShippingAddress(nextCollectShippingAddress);
+      setShippingMode(nextShippingMode);
       setRequireEmployeeAccess(nextRequireEmployeeAccess);
       setOrderInstructions(nextOrderInstructions);
       setOrderNumberPrefix(nextOrderNumberPrefix);
@@ -465,6 +477,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         privateMode: nextPrivateMode,
         collectEmail: nextCollectEmail,
         collectPhone: nextCollectPhone,
+        shippingMode: nextShippingMode,
         collectShippingAddress: nextCollectShippingAddress,
         requireEmployeeAccess: nextRequireEmployeeAccess,
         orderInstructions: nextOrderInstructions,
@@ -564,6 +577,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         privateMode,
         collectEmail,
         collectPhone,
+        shippingMode,
         collectShippingAddress,
         requireEmployeeAccess,
         orderInstructions,
@@ -591,6 +605,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       privateMode,
       collectEmail,
       collectPhone,
+      shippingMode,
       collectShippingAddress,
       requireEmployeeAccess,
       orderInstructions,
@@ -795,8 +810,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     const nextPrivateMode = Boolean(store.passwordProtected || store.hasPassword);
     const nextCollectEmail = store.settings?.collectEmail !== false;
     const nextCollectPhone = store.settings?.collectPhone === true;
+    const nextShippingMode: ClientStoreShippingMode =
+      store.settings?.shippingMode === "direct_to_customer" ||
+      store.settings?.collectShippingAddress === true
+        ? "direct_to_customer"
+        : "bulk_ship_pickup";
     const nextCollectShippingAddress =
-      store.settings?.collectShippingAddress === true;
+      nextShippingMode === "direct_to_customer";
     const nextRequireEmployeeAccess =
       store.settings?.requireEmployeeAccess === true;
     const nextPageBackgroundColor =
@@ -825,7 +845,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     setPrivateMode(nextPrivateMode);
     setCollectEmail(nextCollectEmail);
     setCollectPhone(nextCollectPhone);
-    setCollectShippingAddress(nextCollectShippingAddress);
+    setShippingMode(nextShippingMode);
     setRequireEmployeeAccess(nextRequireEmployeeAccess);
     setOrderInstructions(nextOrderInstructions);
     setOrderNumberPrefix(nextOrderNumberPrefix);
@@ -851,6 +871,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       privateMode: nextPrivateMode,
       collectEmail: nextCollectEmail,
       collectPhone: nextCollectPhone,
+      shippingMode: nextShippingMode,
       collectShippingAddress: nextCollectShippingAddress,
       requireEmployeeAccess: nextRequireEmployeeAccess,
       orderInstructions: nextOrderInstructions,
@@ -913,6 +934,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           publicUrlSegments: nextPublicUrlSegments,
           collectEmail,
           collectPhone,
+          shippingMode,
           collectShippingAddress,
           requireEmployeeAccess,
         },
@@ -927,8 +949,11 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       setPrivateMode(Boolean(res.store.passwordProtected || res.store.hasPassword));
       setCollectEmail(res.store.settings?.collectEmail !== false);
       setCollectPhone(res.store.settings?.collectPhone === true);
-      setCollectShippingAddress(
-        res.store.settings?.collectShippingAddress === true
+      setShippingMode(
+        res.store.settings?.shippingMode === "direct_to_customer" ||
+          res.store.settings?.collectShippingAddress === true
+          ? "direct_to_customer"
+          : "bulk_ship_pickup"
       );
       setRequireEmployeeAccess(
         res.store.settings?.requireEmployeeAccess === true
@@ -993,7 +1018,13 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         ),
         collectEmail: res.store.settings?.collectEmail !== false,
         collectPhone: res.store.settings?.collectPhone === true,
+        shippingMode:
+          res.store.settings?.shippingMode === "direct_to_customer" ||
+          res.store.settings?.collectShippingAddress === true
+            ? "direct_to_customer"
+            : "bulk_ship_pickup",
         collectShippingAddress:
+          res.store.settings?.shippingMode === "direct_to_customer" ||
           res.store.settings?.collectShippingAddress === true,
         requireEmployeeAccess:
           res.store.settings?.requireEmployeeAccess === true,
@@ -1070,6 +1101,11 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           replaceEditorUrl("products");
           return;
         }
+        if (!stripeLoading && !stripeReady) {
+          setError(null);
+          setStripePublishPromptOpen(true);
+          return;
+        }
       }
     }
 
@@ -1084,7 +1120,20 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         replaceEditorUrl("share");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update status");
+      const message =
+        err instanceof Error ? err.message : "Could not update status";
+      // Backend Stripe gate — surface the same connect prompt for sale stores.
+      if (
+        status === "published" &&
+        mode !== "review" &&
+        mode !== "show" &&
+        /stripe/i.test(message)
+      ) {
+        setStripePublishPromptOpen(true);
+        setError(null);
+      } else {
+        setError(message);
+      }
     } finally {
       setSaving(false);
     }
@@ -2018,15 +2067,26 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                   {clientStoreStatusLabel(store.status)}
                 </span>
               </p>
+              {mode !== "review" &&
+              mode !== "show" &&
+              store.status !== "published" &&
+              !stripeReady ? (
+                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-950">
+                  Sale stores stay draft until Stripe is connected. Card checkout
+                  and payouts need your shop Stripe account before going live.
+                </p>
+              ) : null}
               <div className="mt-4 flex flex-wrap gap-2">
                 {store.status !== "published" ? (
                   <Button
                     type="button"
                     className={dashboardPrimaryButtonClass}
-                    disabled={saving}
+                    disabled={saving || stripeLoading}
                     onClick={() => void setStatus("published")}
                   >
-                    Publish
+                    {mode !== "review" && mode !== "show" && !stripeReady
+                      ? "Connect Stripe to publish"
+                      : "Publish"}
                   </Button>
                 ) : (
                   <Button
@@ -2590,7 +2650,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           password={password}
           collectEmail={collectEmail}
           collectPhone={collectPhone}
-          collectShippingAddress={collectShippingAddress}
+          shippingMode={shippingMode}
           requireEmployeeAccess={requireEmployeeAccess}
           onThemeChange={setTheme}
           onShareTitleChange={setShareTitle}
@@ -2616,7 +2676,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           onPasswordChange={setPassword}
           onCollectEmailChange={setCollectEmail}
           onCollectPhoneChange={setCollectPhone}
-          onCollectShippingAddressChange={setCollectShippingAddress}
+          onShippingModeChange={setShippingMode}
           onRequireEmployeeAccessChange={setRequireEmployeeAccess}
         />
       ) : null}
@@ -2649,17 +2709,29 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
 
             {store.status !== "published" ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-950">
-                This store is still a draft. Shoppers can’t open the link until
-                you publish.
-                <div className="mt-3">
-                  <Button
-                    type="button"
-                    className={dashboardPrimaryButtonClass}
-                    disabled={saving}
-                    onClick={() => void setStatus("published")}
-                  >
-                    Publish & get link
-                  </Button>
+                {mode !== "review" && mode !== "show" && !stripeReady
+                  ? "This sale store stays a draft until Stripe is connected. Connect under Settings → Payments, then publish to activate the share link."
+                  : "This store is still a draft. Shoppers can’t open the link until you publish."}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {mode !== "review" && mode !== "show" && !stripeReady ? (
+                    <Button
+                      type="button"
+                      className={dashboardPrimaryButtonClass}
+                      disabled={saving || stripeLoading}
+                      onClick={() => setStripePublishPromptOpen(true)}
+                    >
+                      Connect Stripe to publish
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      className={dashboardPrimaryButtonClass}
+                      disabled={saving}
+                      onClick={() => void setStatus("published")}
+                    >
+                      Publish & get link
+                    </Button>
+                  )}
                 </div>
               </div>
             ) : null}
@@ -2726,6 +2798,19 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 />
                 Storefront customized
               </li>
+              {mode !== "review" && mode !== "show" ? (
+                <li className="flex items-center gap-2">
+                  <Check
+                    className={cn(
+                      "size-3.5",
+                      stripeReady ? "text-emerald-600" : "text-[#c0c0c4]"
+                    )}
+                  />
+                  {stripeReady
+                    ? "Stripe connected for card checkout"
+                    : "Connect Stripe before going live"}
+                </li>
+              ) : null}
               <li className="flex items-center gap-2">
                 <Check
                   className={cn(
@@ -2784,6 +2869,18 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
             const byId = new Map(nextRows.map((row) => [row.id, row]));
             return prev.map((row) => byId.get(row.id) || row);
           });
+        }}
+      />
+
+      <ConnectStripeForSaleStoreDialog
+        open={stripePublishPromptOpen}
+        reason="publish"
+        onOpenChange={setStripePublishPromptOpen}
+        onContinueWithoutStripe={() => {
+          setStripePublishPromptOpen(false);
+          setError(
+            "Sale stores stay draft until Stripe is connected. Connect under Settings → Payments, then publish."
+          );
         }}
       />
 

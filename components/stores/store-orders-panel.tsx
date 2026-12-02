@@ -369,9 +369,12 @@ export function StoreOrdersPanel({
     () =>
       reviewMode
         ? submissions
-        : submissions.filter(
-            (row) => row.kind !== "review" || (row.items || []).length > 0
-          ),
+        : submissions.filter((row) => {
+            // Incomplete Stripe checkouts are drafts until payment — not orders.
+            if (row.status === "awaiting_payment") return false;
+            if (row.payment?.status === "pending" && !row.orderId) return false;
+            return row.kind !== "review" || (row.items || []).length > 0;
+          }),
     [submissions, reviewMode]
   );
 
@@ -389,9 +392,6 @@ export function StoreOrdersPanel({
           Boolean(row.orderId)
       )
       .reduce((sum, row) => sum + (row.subtotal || 0), 0);
-    const awaiting = orderSubmissions.filter(
-      (row) => row.status === "awaiting_payment"
-    ).length;
     const converted = orderSubmissions.filter(
       (row) => row.status === "converted" || Boolean(row.orderId)
     ).length;
@@ -406,7 +406,6 @@ export function StoreOrdersPanel({
       orders,
       items,
       sales,
-      awaiting,
       converted,
       readyToShip,
       cancelled,
@@ -418,9 +417,6 @@ export function StoreOrdersPanel({
         Boolean(row.orderId)
           ? row.subtotal || 0
           : 0
-      ),
-      awaitingSeries: dailySeries(orderSubmissions, 14, (row) =>
-        row.status === "awaiting_payment" ? 1 : 0
       ),
       convertedSeries: dailySeries(orderSubmissions, 14, (row) =>
         row.status === "converted" || Boolean(row.orderId) ? 1 : 0
@@ -486,7 +482,6 @@ export function StoreOrdersPanel({
     : [
         { id: "all", label: "All" },
         { id: "new", label: "Unfulfilled" },
-        { id: "awaiting_payment", label: "Awaiting payment" },
         { id: "paid", label: "Paid" },
         { id: "converted", label: "In production" },
         { id: "ready_to_ship", label: "Ready to ship" },
@@ -603,13 +598,6 @@ export function StoreOrdersPanel({
             label="Sales"
             value={formatCurrency(metrics.sales)}
             series={metrics.salesSeries}
-          />
-        ) : null}
-        {!reviewMode ? (
-          <MetricCard
-            label="Awaiting payment"
-            value={String(metrics.awaiting)}
-            series={metrics.awaitingSeries}
           />
         ) : null}
         <MetricCard

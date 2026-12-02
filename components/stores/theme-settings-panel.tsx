@@ -77,7 +77,7 @@ const THEME_SETTINGS: { id: ThemeSettingId; label: string }[] = [
   { id: "social", label: "Social media" },
   { id: "search", label: "Search behavior" },
   { id: "currency", label: "Currency format" },
-  { id: "cart", label: "Cart" },
+  { id: "cart", label: "Cart & checkout" },
 ];
 
 const PAGE_BACKGROUND_PRESETS = [
@@ -600,10 +600,92 @@ export function ThemeSettingsPanel({
         ) : null}
 
         {activeId === "cart" ? (
-          <Note>
-            The cart button uses the accent color and the button corners from
-            this theme.
-          </Note>
+          <>
+            <Note>
+              Cart drawer and the full-page checkout use your accent color and
+              button corners. Copy below appears on the checkout page.
+            </Note>
+            <div>
+              <Label className="text-[12px]">Checkout heading</Label>
+              <Input
+                value={design.checkout.heading}
+                onChange={(event) =>
+                  onDesignChange({
+                    checkout: {
+                      ...design.checkout,
+                      heading: event.target.value,
+                    },
+                  })
+                }
+                className="mt-1.5 h-9 border-[#e3e3e3] text-[13px]"
+                placeholder="Almost there"
+              />
+            </div>
+            <div>
+              <Label className="text-[12px]">Checkout subheading</Label>
+              <Textarea
+                value={design.checkout.subheading}
+                onChange={(event) =>
+                  onDesignChange({
+                    checkout: {
+                      ...design.checkout,
+                      subheading: event.target.value,
+                    },
+                  })
+                }
+                className="mt-1.5 min-h-[72px] border-[#e3e3e3] text-[13px]"
+              />
+            </div>
+            <div>
+              <Label className="text-[12px]">Pay button label (optional)</Label>
+              <Input
+                value={design.checkout.payButtonLabel}
+                onChange={(event) =>
+                  onDesignChange({
+                    checkout: {
+                      ...design.checkout,
+                      payButtonLabel: event.target.value,
+                    },
+                  })
+                }
+                className="mt-1.5 h-9 border-[#e3e3e3] text-[13px]"
+                placeholder="Leave blank for Pay $…"
+              />
+            </div>
+            <ChoiceField
+              label="Order instructions on checkout"
+              hint="Shows the note from Online Store → Preferences."
+              value={design.checkout.showOrderInstructions ? "show" : "hide"}
+              options={[
+                { value: "show", label: "Show" },
+                { value: "hide", label: "Hide" },
+              ]}
+              onChange={(value) =>
+                onDesignChange({
+                  checkout: {
+                    ...design.checkout,
+                    showOrderInstructions: value === "show",
+                  },
+                })
+              }
+            />
+            <ChoiceField
+              label="Secure badge"
+              value={design.checkout.showSecureBadge ? "show" : "hide"}
+              options={[
+                { value: "show", label: "Show" },
+                { value: "hide", label: "Hide" },
+              ]}
+              onChange={(value) =>
+                onDesignChange({
+                  checkout: {
+                    ...design.checkout,
+                    showSecureBadge: value === "show",
+                  },
+                })
+              }
+            />
+          </>
         ) : null}
       </div>
     </div>

@@ -451,7 +451,7 @@ export function StoreProductDesignStudioDialog({
           ? `No garment photos on this product yet. Upload a blank, or pull one from ${supplierLabel} when you set up colors.`
           : "Upload a blank garment photo so you can place artwork on it."
         : step === "studio"
-          ? "Upload a logo, clean it up, place it on the garment, then apply the same placement to every color."
+          ? "Paste or upload a logo, clean it up, place it on the garment, then apply the same placement to every color."
           : "Start fresh with a logo, or pull artwork from your Design Studio library.";
 
   return (

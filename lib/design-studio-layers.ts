@@ -2,7 +2,6 @@ import { defaultTransform } from "@/lib/order-design-mockup";
 import type {
   DesignMockupArtLayer,
   DesignMockupTransform,
-  OrderDesignMockup,
 } from "@/types";
 
 export type { DesignMockupArtLayer };
@@ -37,16 +36,19 @@ export function activeLayerUrl(
   return layer.url;
 }
 
+/** Inputs accepted by normalizeArtLayers (order mockups + store viewArt). */
+export type NormalizeArtLayersSource = {
+  artLayers?: DesignMockupArtLayer[];
+  artworkUrl?: string;
+  artworkCleanUrl?: string;
+  backgroundRemoved?: boolean;
+  /** Optional — missing values fall back to defaultTransform(). */
+  transform?: DesignMockupTransform | null;
+};
+
 /** Prefer `artLayers`; fall back to legacy single artworkUrl + transform. */
 export function normalizeArtLayers(
-  source?: Pick<
-    OrderDesignMockup,
-    | "artLayers"
-    | "artworkUrl"
-    | "artworkCleanUrl"
-    | "backgroundRemoved"
-    | "transform"
-  > | null
+  source?: NormalizeArtLayersSource | null
 ): DesignMockupArtLayer[] {
   if (!source) return [];
   if (Array.isArray(source.artLayers) && source.artLayers.length > 0) {

@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   ArrowRight,
+  CreditCard,
   DollarSign,
   Layers,
   LayoutTemplate,
@@ -13,7 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import { format, parseISO } from "date-fns";
-import { getClientStoreAnalytics } from "@/lib/api";
+import { fetchPaymentIntegrations, getClientStoreAnalytics } from "@/lib/api";
 import {
   clientStoreModeLabel,
   clientStoreOrderLabel,
@@ -30,6 +32,10 @@ import {
   dashboardPrimaryButtonClass,
 } from "@/lib/dashboard-styles";
 import { formatCurrency } from "@/lib/format";
+import {
+  isStripeConnected,
+  type PaymentIntegration,
+} from "@/lib/payment-integrations";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
@@ -134,19 +140,15 @@ export function StoreOverviewDashboard({
       .reduce((sum, row) => sum + (row.subtotal || 0), 0);
   }, [submissions]);
 
-  const awaitingPayment = useMemo(
-    () =>
-      submissions.filter((row) => row.status === "awaiting_payment").length,
-    [submissions]
-  );
-
   const openOrders = useMemo(
     () =>
       submissions.filter(
         (row) =>
           !row.orderId &&
           row.status !== "cancelled" &&
-          row.status !== "converted"
+          row.status !== "converted" &&
+          row.status !== "awaiting_payment" &&
+          row.payment?.status !== "pending"
       ).length,
     [submissions]
   );
@@ -154,6 +156,11 @@ export function StoreOverviewDashboard({
   const recent = useMemo(
     () =>
       submissions
+        .filter(
+          (row) =>
+            row.status !== "awaiting_payment" &&
+            !(row.payment?.status === "pending" && !row.orderId)
+        )
         .slice()
         .sort((a, b) =>
           String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
@@ -165,6 +172,25 @@ export function StoreOverviewDashboard({
   const [visitors, setVisitors] = useState<number | null>(null);
   const [pageViews, setPageViews] = useState<number | null>(null);
   const [trafficLoading, setTrafficLoading] = useState(true);
+  const [stripe, setStripe] = useState<PaymentIntegration | null>(null);
+  const [stripeLoading, setStripeLoading] = useState(!reviewMode && !showMode);
+
+  const paidOrders = useMemo(
+    () =>
+      submissions.filter(
+        (row) =>
+          row.payment?.status === "paid" ||
+          row.status === "converted" ||
+          Boolean(row.orderId)
+      ).length,
+    [submissions]
+  );
+
+  const stripeReady = isStripeConnected(stripe);
+  const platformFee =
+    typeof stripe?.platformFeePercent === "number"
+      ? stripe.platformFeePercent
+      : null;
 
   useEffect(() => {
     let active = true;
@@ -190,6 +216,34 @@ export function StoreOverviewDashboard({
       active = false;
     };
   }, [getIdToken, store.id]);
+
+  useEffect(() => {
+    if (reviewMode || showMode) {
+      setStripeLoading(false);
+      return;
+    }
+    let active = true;
+    setStripeLoading(true);
+    void (async () => {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const result = await fetchPaymentIntegrations(token);
+        if (!active) return;
+        const next =
+          result.integrations?.find((entry) => entry.provider === "stripe") ||
+          null;
+        setStripe(next);
+      } catch {
+        if (active) setStripe(null);
+      } finally {
+        if (active) setStripeLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [getIdToken, reviewMode, showMode]);
 
   return (
     <div className="space-y-5">
@@ -246,11 +300,19 @@ export function StoreOverviewDashboard({
         {!showMode ? (
           <InsightCard
             label={reviewMode ? "Responses" : "Store orders"}
-            value={String(submissions.length)}
+            value={String(
+              reviewMode
+                ? submissions.length
+                : submissions.filter(
+                    (row) =>
+                      row.status !== "awaiting_payment" &&
+                      !(row.payment?.status === "pending" && !row.orderId)
+                  ).length
+            )}
             hint={
               reviewMode
                 ? `${openOrders} still open`
-                : `${openOrders} open · ${awaitingPayment} awaiting payment`
+                : `${openOrders} open`
             }
             icon={ListOrdered}
             onClick={() => onOpenTab("orders")}
@@ -364,6 +426,89 @@ export function StoreOverviewDashboard({
         </div>
 
         <div className="space-y-4">
+          {!reviewMode && !showMode ? (
+            <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#303030]">
+                    <CreditCard className="size-3.5" />
+                    Checkout & payouts
+                  </p>
+                  <p className="mt-1 text-[12px] leading-relaxed text-[#8a8a8a]">
+                    Card payments for this sale store settle to your shop Stripe
+                    account. FloPilot keeps a platform fee from the payout — not
+                    added to the shopper total.
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "inline-flex shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                    stripeLoading
+                      ? "border-[#e3e3e3] bg-[#f4f4f5] text-[#8a8a8a]"
+                      : stripeReady
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : "border-amber-200 bg-amber-50 text-amber-900"
+                  )}
+                >
+                  {stripeLoading
+                    ? "…"
+                    : stripeReady
+                      ? "Ready"
+                      : "Connect Stripe"}
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3 py-3">
+                  <p className="text-[11px] font-medium text-[#8a8a8a]">
+                    Paid orders
+                  </p>
+                  <p className="mt-1 text-[20px] font-semibold tabular-nums text-[#303030]">
+                    {paidOrders}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3 py-3">
+                  <p className="text-[11px] font-medium text-[#8a8a8a]">
+                    Platform fee
+                  </p>
+                  <p className="mt-1 text-[20px] font-semibold tabular-nums text-[#303030]">
+                    {platformFee != null ? `${platformFee}%` : "—"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenTab("orders")}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-brand-primary hover:underline"
+                >
+                  Review store orders
+                  <ArrowRight className="size-3.5" />
+                </button>
+                {!stripeLoading && !stripeReady ? (
+                  <Link
+                    href="/app/settings/integrations/payments"
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-brand-primary hover:underline"
+                  >
+                    Open Payments
+                    <ArrowRight className="size-3.5" />
+                  </Link>
+                ) : null}
+                {store.status !== "published" && stripeReady ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTab("settings")}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-brand-primary hover:underline"
+                  >
+                    Publish to take cards
+                    <ArrowRight className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
             <p className="text-[14px] font-semibold text-[#303030]">
               Traffic (30 days)

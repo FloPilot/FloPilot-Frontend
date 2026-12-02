@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useArtworkClipboardPaste } from "@/hooks/use-artwork-clipboard-paste";
 import { isImageUpload, readImagePreviewDataUrl } from "@/lib/artwork-preview";
 import {
   dashboardCardClass,
@@ -1047,7 +1048,7 @@ function DesignMockupEditor({
   const handleArtUpload = async (file: File | null) => {
     if (!file) return;
     if (!isImageUpload(file)) {
-      setError("Upload a PNG, JPG, or WebP artwork file.");
+      setError("Upload a PNG, JPG, WebP, or SVG artwork file.");
       return;
     }
     setBusy("Reading artwork…");
@@ -1057,6 +1058,7 @@ function DesignMockupEditor({
       if (!dataUrl.previewUrl) {
         throw new Error(dataUrl.error || "Could not read artwork");
       }
+      const pasted = /^pasted-artwork/i.test(file.name);
       const baseTransform =
         isColorStage
           ? defaultColorStageTransform()
@@ -1066,14 +1068,16 @@ function DesignMockupEditor({
       const layer = createArtLayer(
         dataUrl.previewUrl,
         baseTransform,
-        `Artwork ${artLayers.length + 1}`
+        pasted ? "Pasted artwork" : `Artwork ${artLayers.length + 1}`
       );
       pushDesignHistory();
       setArtLayers((current) => [...current, layer]);
       setSelectedLayerId(layer.id);
       setEditImageOpen(true);
       setMessage(
-        "Artwork layer added. Clean it up in Edit image, then save the mockup."
+        pasted
+          ? "Artwork pasted onto the mockup. Adjust size and placement, then save."
+          : "Artwork layer added. Clean it up in Edit image, then save the mockup."
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not upload artwork");
@@ -1081,6 +1085,12 @@ function DesignMockupEditor({
       setBusy(null);
     }
   };
+
+  useArtworkClipboardPaste({
+    enabled: !editImageOpen,
+    onImageFile: (file) => handleArtUpload(file),
+    onNoImage: (message) => setError(message),
+  });
 
   const handleBlankUpload = async (file: File | null) => {
     if (!file) return;
@@ -1579,7 +1589,7 @@ function DesignMockupEditor({
             <input
               ref={artInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml"
               className="hidden"
               onChange={(event) => {
                 void handleArtUpload(event.target.files?.[0] ?? null);
@@ -1598,6 +1608,10 @@ function DesignMockupEditor({
                   ? "Upload label / artwork"
                   : "Upload artwork"}
             </Button>
+            <p className={dashboardTaskDetailClass}>
+              Tip: copy art in Illustrator/Canva, then press ⌘V / Ctrl+V — no
+              file save needed.
+            </p>
             {selectedLayer ? (
               <>
                 <Button

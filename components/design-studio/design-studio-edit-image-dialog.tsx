@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -239,11 +240,28 @@ export function DesignStudioEditImageDialog({
     fileLabel?.trim() ||
     "Artwork";
 
+  // Nested dialogs (e.g. over Mockup builder) often omit Base UI's Backdrop.
+  // Paint the same grey scrim the builder uses over the app.
+  const nestedScrim =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[90] bg-black/40"
+            aria-hidden
+            onClick={() => onOpenChange(false)}
+          />,
+          document.body
+        )
+      : null;
+
   return (
+    <>
+      {nestedScrim}
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(92vh,900px)] max-h-[min(92vh,900px)] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
+        overlayClassName="z-[90] bg-black/40 supports-backdrop-filter:backdrop-blur-none"
+        className="z-[91] flex h-[min(92vh,900px)] max-h-[min(92vh,900px)] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
       >
         <DialogHeader className="shrink-0 border-b border-[#ebebeb] px-5 py-3.5">
           <div className="flex items-center justify-between gap-3">
@@ -558,6 +576,7 @@ export function DesignStudioEditImageDialog({
         </div>
       </DialogContent>
     </Dialog>
+    </>
   );
 }
 

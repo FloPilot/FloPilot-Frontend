@@ -33,6 +33,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { useShopSettings } from "@/components/providers/shop-settings-provider";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { useArtworkClipboardPaste } from "@/hooks/use-artwork-clipboard-paste";
 import { isImageUpload, readImagePreviewDataUrl } from "@/lib/artwork-preview";
 import { updateDesign } from "@/lib/api";
 import type { DetectedArtworkColor } from "@/lib/artwork-color-tools";
@@ -467,25 +468,39 @@ export function StandaloneDesignStudio({
   const handleArtUpload = async (file: File | null) => {
     if (!file) return;
     if (!isImageUpload(file)) {
-      setError("Upload a PNG, JPG, or WebP artwork file.");
+      setError("Upload a PNG, JPG, WebP, or SVG artwork file.");
       return;
     }
     setError(null);
     const dataUrl = await readImagePreviewDataUrl(file);
     if (!dataUrl.previewUrl) {
-      setError("Could not read that artwork.");
+      setError(dataUrl.error || "Could not read that artwork.");
       return;
     }
+    const pasted = /^pasted-artwork/i.test(file.name);
     const layer = createArtLayer(
       dataUrl.previewUrl,
       isColorStage ? defaultColorStageTransform() : defaultTransform(),
-      file.name.replace(/\.[^.]+$/, "") || "Artwork"
+      pasted
+        ? "Pasted artwork"
+        : file.name.replace(/\.[^.]+$/, "") || "Artwork"
     );
     const next = [...artLayers, layer];
     patchLayers(next);
     setSelectedLayerId(layer.id);
     setEditImageOpen(true);
+    if (pasted) {
+      setMessage(
+        "Artwork pasted onto the mockup. Adjust size and placement, then save."
+      );
+    }
   };
+
+  useArtworkClipboardPaste({
+    enabled: !editImageOpen && !pickArtworkOpen && !changeBlankOpen,
+    onImageFile: (file) => handleArtUpload(file),
+    onNoImage: (message) => setError(message),
+  });
 
   const handlePickLibraryArtwork = (
     layers: DesignMockupArtLayer[],
@@ -741,7 +756,8 @@ export function StandaloneDesignStudio({
               {activeLocation?.locationLabel || "Location"}
             </p>
             <p className={dashboardTaskDetailClass}>
-              Place artwork on the blank, then save to your Design Studio library.
+              Paste artwork (⌘V / Ctrl+V), place it on the blank, then save to
+              your Design Studio library.
             </p>
           </div>
           <Button
@@ -770,6 +786,7 @@ export function StandaloneDesignStudio({
               selectedLayerId={selectedLayerId}
               onSelectLayer={setSelectedLayerId}
               onChangeTransform={handleChangeLayerTransform}
+              onArtworkFile={(file) => handleArtUpload(file)}
             />
           </div>
 
@@ -873,7 +890,7 @@ export function StandaloneDesignStudio({
               <input
                 ref={artInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
                 className="hidden"
                 onChange={(event) => {
                   void handleArtUpload(event.target.files?.[0] ?? null);
@@ -891,6 +908,10 @@ export function StandaloneDesignStudio({
                 <Upload className="size-3.5" />
                 {artLayers.length ? "Add artwork layer" : "Upload artwork"}
               </Button>
+              <p className={dashboardTaskDetailClass}>
+                Tip: copy art in Illustrator/Canva, then press ⌘V / Ctrl+V —
+                no file save needed.
+              </p>
               <Button
                 type="button"
                 variant="outline"

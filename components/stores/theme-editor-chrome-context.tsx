@@ -22,6 +22,8 @@ export type ThemeEditorChrome = {
   onExit: () => void;
   settingsOpen: boolean;
   onSettingsOpenChange: (open: boolean) => void;
+  /** Opens the shoppable staff preview (cart + checkout). */
+  previewPath?: string | null;
 };
 
 type ThemeEditorChromeContextValue = {

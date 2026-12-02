@@ -11,16 +11,19 @@ import { cn } from "@/lib/utils";
  */
 export function StoreProductCardMedia({
   product,
+  colorName,
   className,
   style,
   paddingClassName = "p-4",
 }: {
   product: PublicClientStoreProduct;
+  /** Prefer mockups for this color (color-breakout cards). */
+  colorName?: string;
   className?: string;
   style?: CSSProperties;
   paddingClassName?: string;
 }) {
-  const { front, back } = getProductCardImages(product);
+  const { front, back } = getProductCardImages(product, colorName);
   const hasBack = Boolean(back);
 
   if (!front) {

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_THEME_CHECKOUT,
   ensureStoreTheme,
   type ClientStoreCollection,
   type ClientStorePage,
@@ -140,6 +141,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "rounded",
       inputRadius: "rounded",
       motion: "full",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Team orders are decorated and fulfilled by your print shop.",
     preview: {
@@ -204,6 +206,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "square",
       inputRadius: "square",
       motion: "full",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Sizes are confirmed before decoration.",
     preview: {
@@ -267,6 +270,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "pill",
       inputRadius: "pill",
       motion: "reduced",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Small-batch pieces, decorated to order.",
     preview: {
@@ -344,6 +348,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "square",
       inputRadius: "square",
       motion: "reduced",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "A focused catalog. Choose a color and size, then submit.",
     preview: {
@@ -412,6 +417,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "square",
       inputRadius: "square",
       motion: "reduced",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Made to order. The shop confirms details before production.",
     preview: {
@@ -478,6 +484,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "square",
       inputRadius: "square",
       motion: "full",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Pick your size. The shop handles the rest.",
     preview: {
@@ -545,6 +552,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "pill",
       inputRadius: "pill",
       motion: "full",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Soft colors, easy ordering for the whole group.",
     preview: {
@@ -621,6 +629,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "rounded",
       inputRadius: "rounded",
       motion: "reduced",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Employee store. Orders are reviewed and fulfilled by the shop.",
     preview: {
@@ -688,6 +697,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "square",
       inputRadius: "square",
       motion: "full",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Built for crews, clubs, and field teams.",
     preview: {
@@ -761,6 +771,7 @@ export const CLIENT_STORE_THEME_PRESETS: ClientStoreThemePreset[] = [
       pillRadius: "rounded",
       inputRadius: "rounded",
       motion: "reduced",
+      checkout: DEFAULT_THEME_CHECKOUT,
     },
     footerText: "Classic styles, decorated for your group.",
     preview: {

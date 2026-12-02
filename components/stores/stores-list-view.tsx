@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import {
   Copy,
+  CreditCard,
   ExternalLink,
   Loader2,
   Plus,
@@ -16,11 +17,11 @@ import { CreateStoreDialog } from "@/components/stores/create-store-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  LabeledSelectValue,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import {
   Table,
@@ -30,7 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { listClientStores } from "@/lib/api";
+import { fetchPaymentIntegrations, listClientStores } from "@/lib/api";
 import {
   clientStoreModeLabel,
   clientStoreStatusLabel,
@@ -38,11 +39,42 @@ import {
   type ClientStore,
   type ClientStoreStatus,
 } from "@/lib/client-stores";
+import { isStripeConnected } from "@/lib/payment-integrations";
+
+function storeCheckoutLabel(
+  store: ClientStore,
+  stripeReady: boolean
+): { label: string; tone: string } {
+  if (store.mode === "review" || store.mode === "show") {
+    return {
+      label: "N/A",
+      tone: "bg-[#f4f4f5] text-[#8a8a8a] border-[#e3e3e3]",
+    };
+  }
+  if (!stripeReady) {
+    return {
+      label: "Needs Stripe",
+      tone: "bg-amber-50 text-amber-900 border-amber-200",
+    };
+  }
+  if (store.status !== "published") {
+    return {
+      label: "Draft only",
+      tone: "bg-[#eef3fb] text-[#2c6ecb] border-[#c9daf0]",
+    };
+  }
+  return {
+    label: "Live",
+    tone: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  };
+}
 import {
   dashboardCardClass,
   dashboardControlClass,
   dashboardPrimaryButtonClass,
   dashboardSectionTitleClass,
+  dashboardSelectContentClass,
+  dashboardSelectItemClass,
   dashboardTaskDetailClass,
 } from "@/lib/dashboard-styles";
 import { formatDate } from "@/lib/format";
@@ -65,6 +97,16 @@ function statusTone(status: ClientStoreStatus) {
   return "bg-amber-50 text-amber-900 border-amber-200";
 }
 
+function modeTone(mode?: ClientStore["mode"]) {
+  if (mode === "review") {
+    return "bg-[#f3f0ff] text-[#5b4b8a] border-[#ddd6fe]";
+  }
+  if (mode === "show") {
+    return "bg-[#eef3fb] text-[#2c6ecb] border-[#c9daf0]";
+  }
+  return "bg-[#f4f4f5] text-[#616161] border-[#e3e3e3]";
+}
+
 export function StoresListView() {
   const router = useGuardedRouter();
   const { getIdToken } = useAuth();
@@ -76,6 +118,7 @@ export function StoresListView() {
   const [createOpen, setCreateOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pendingStoreId, setPendingStoreId] = useState<string | null>(null);
+  const [stripeReady, setStripeReady] = useState(false);
 
   const load = useCallback(async () => {
     const token = await getIdToken();
@@ -83,11 +126,18 @@ export function StoresListView() {
     setLoading(true);
     setError(null);
     try {
-      const res = await listClientStores(token, {
-        status: status === "all" ? undefined : status,
-        search: search.trim() || undefined,
-      });
+      const [res, payments] = await Promise.all([
+        listClientStores(token, {
+          status: status === "all" ? undefined : status,
+          search: search.trim() || undefined,
+        }),
+        fetchPaymentIntegrations(token).catch(() => null),
+      ]);
       setStores(res.stores);
+      const stripe = payments?.integrations?.find(
+        (entry) => entry.provider === "stripe"
+      );
+      setStripeReady(isStripeConnected(stripe));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load stores");
     } finally {
@@ -109,10 +159,14 @@ export function StoresListView() {
   }, [createOpen, pendingStoreId, router]);
 
   const counts = useMemo(() => {
+    const saleStores = stores.filter(
+      (s) => s.mode !== "review" && s.mode !== "show"
+    );
     return {
       total: stores.length,
       live: stores.filter((s) => s.status === "published").length,
       draft: stores.filter((s) => s.status === "draft").length,
+      saleLive: saleStores.filter((s) => s.status === "published").length,
     };
   }, [stores]);
 
@@ -130,8 +184,9 @@ export function StoresListView() {
         <div>
           <h1 className={dashboardSectionTitleClass}>Client Stores</h1>
           <p className={cn(dashboardTaskDetailClass, "mt-1 max-w-xl")}>
-            Build branded gear sites for your clients. They share a link with
-            their team — sizes come back to you as store orders.
+            Run branded client stores from one shop. Sale stores take Stripe
+            checkout; orders and payouts land under each store so you can manage
+            every client cleanly.
           </p>
         </div>
         <Button
@@ -144,11 +199,18 @@ export function StoresListView() {
         </Button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          { label: "Stores", value: counts.total },
-          { label: "Live", value: counts.live },
-          { label: "Drafts", value: counts.draft },
+          { label: "Stores", value: String(counts.total) },
+          { label: "Live", value: String(counts.live) },
+          { label: "Drafts", value: String(counts.draft) },
+          {
+            label: "Card checkout",
+            value: stripeReady ? "Ready" : "Connect Stripe",
+            hint: stripeReady
+              ? `${counts.saleLive} live sale store${counts.saleLive === 1 ? "" : "s"}`
+              : "Settings → Payments",
+          },
         ].map((item) => (
           <div
             key={item.label}
@@ -158,9 +220,36 @@ export function StoresListView() {
             <p className="mt-1 text-[1.5rem] font-semibold tabular-nums text-[#303030]">
               {item.value}
             </p>
+            {"hint" in item && item.hint ? (
+              <p className="mt-1 text-[11px] text-[#8a8a8a]">{item.hint}</p>
+            ) : null}
           </div>
         ))}
       </div>
+
+      {!stripeReady ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ebebeb] bg-[#fafafa] px-4 py-3">
+          <div className="min-w-0">
+            <p className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#303030]">
+              <CreditCard className="size-3.5" />
+              Connect Stripe for sale-store checkout
+            </p>
+            <p className="mt-1 text-[12px] text-[#616161]">
+              One shop Stripe account powers card checkout across every client
+              store. FloPilot takes a small platform fee from your payout.
+            </p>
+          </div>
+          <Link
+            href="/app/settings/integrations/payments"
+            className={cn(
+              dashboardPrimaryButtonClass,
+              "inline-flex h-8 shrink-0 items-center px-3 text-[13px]"
+            )}
+          >
+            Open Payments
+          </Link>
+        </div>
+      ) : null}
 
       <div className={cn(dashboardCardClass, "p-3 sm:p-4")}>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -179,12 +268,25 @@ export function StoresListView() {
               setStatus(value as "all" | ClientStoreStatus)
             }
           >
-            <SelectTrigger className={cn(dashboardControlClass, "w-full sm:w-40")}>
-              <SelectValue />
+            <SelectTrigger
+              className={cn(
+                dashboardControlClass,
+                "h-9 w-full justify-between text-[13px] sm:w-44"
+              )}
+            >
+              <LabeledSelectValue value={status} options={STATUS_FILTERS} />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent
+              align="end"
+              alignItemWithTrigger={false}
+              className={cn(dashboardSelectContentClass, "min-w-[180px]")}
+            >
               {STATUS_FILTERS.map((filter) => (
-                <SelectItem key={filter.value} value={filter.value}>
+                <SelectItem
+                  key={filter.value}
+                  value={filter.value}
+                  className={dashboardSelectItemClass}
+                >
                   {filter.label}
                 </SelectItem>
               ))}
@@ -232,96 +334,122 @@ export function StoresListView() {
               <TableRow className="hover:bg-transparent">
                 <TableHead>Store</TableHead>
                 <TableHead>Client</TableHead>
+                <TableHead>Type</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Checkout</TableHead>
                 <TableHead>Products</TableHead>
                 <TableHead>Updated</TableHead>
                 <TableHead className="text-right">Share</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {stores.map((store) => (
-                <TableRow
-                  key={store.id}
-                  className="cursor-pointer"
-                  onClick={() => router.push(`/app/stores/${store.id}`)}
-                >
-                  <TableCell>
-                    <div className="flex items-center gap-3">
-                      <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#ebebeb] bg-[#fafafa]">
-                        {store.logoUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={store.logoUrl}
-                            alt=""
-                            className="size-full object-contain"
-                          />
+              {stores.map((store) => {
+                const checkout = storeCheckoutLabel(store, stripeReady);
+                return (
+                  <TableRow
+                    key={store.id}
+                    className="cursor-pointer"
+                    onClick={() => router.push(`/app/stores/${store.id}`)}
+                  >
+                    <TableCell>
+                      <div className="flex items-center gap-3">
+                        <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#ebebeb] bg-[#fafafa]">
+                          {store.logoUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={store.logoUrl}
+                              alt=""
+                              className="size-full object-contain"
+                            />
+                          ) : (
+                            <Store className="size-4 text-[#8a8a8a]" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-[13px] font-semibold text-[#303030]">
+                            {store.name}
+                          </p>
+                          {store.headline ? (
+                            <p className="truncate text-[12px] text-[#8a8a8a]">
+                              {store.headline}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-[13px] text-[#303030]">
+                      {store.company || store.customerName || "—"}
+                    </TableCell>
+                    <TableCell>
+                      <span
+                        className={cn(
+                          "inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                          modeTone(store.mode)
+                        )}
+                      >
+                        {clientStoreModeLabel(store.mode)}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <span
+                        className={cn(
+                          "inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                          statusTone(store.status)
+                        )}
+                      >
+                        {clientStoreStatusLabel(store.status)}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <span
+                        className={cn(
+                          "inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                          checkout.tone
+                        )}
+                      >
+                        {checkout.label}
+                      </span>
+                    </TableCell>
+                    <TableCell className="tabular-nums text-[13px] text-[#616161]">
+                      {(store.products || []).filter((p) => p.enabled).length}
+                    </TableCell>
+                    <TableCell className="text-[13px] text-[#616161]">
+                      {formatDate(store.updatedAt)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div
+                        className="inline-flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {store.status === "published" &&
+                        (store.shareToken || store.shareUrl) ? (
+                          <>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-2 text-[#616161]"
+                              onClick={() => void copyLink(store)}
+                            >
+                              <Copy className="size-3.5" />
+                              {copiedId === store.id ? "Copied" : "Copy"}
+                            </Button>
+                            <Link
+                              href={resolveClientStoreShareUrl(store)}
+                              target="_blank"
+                              className="inline-flex h-8 items-center px-2 text-[#616161] hover:text-[#303030]"
+                            >
+                              <ExternalLink className="size-3.5" />
+                            </Link>
+                          </>
                         ) : (
-                          <Store className="size-4 text-[#8a8a8a]" />
+                          <span className="text-[12px] text-[#8a8a8a]">—</span>
                         )}
                       </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-[13px] font-semibold text-[#303030]">
-                          {store.name}
-                        </p>
-                        <p className="truncate text-[12px] text-[#8a8a8a]">
-                          {clientStoreModeLabel(store.mode)}
-                          {store.headline ? ` · ${store.headline}` : ""}
-                        </p>
-                      </div>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-[13px] text-[#303030]">
-                    {store.company || store.customerName || "—"}
-                  </TableCell>
-                  <TableCell>
-                    <span
-                      className={cn(
-                        "inline-flex rounded-md border px-2 py-0.5 text-[11px] font-medium",
-                        statusTone(store.status)
-                      )}
-                    >
-                      {clientStoreStatusLabel(store.status)}
-                    </span>
-                  </TableCell>
-                  <TableCell className="tabular-nums text-[13px] text-[#616161]">
-                    {(store.products || []).filter((p) => p.enabled).length}
-                  </TableCell>
-                  <TableCell className="text-[13px] text-[#616161]">
-                    {formatDate(store.updatedAt)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div
-                      className="inline-flex items-center gap-1"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {store.status === "published" &&
-                      (store.shareToken || store.shareUrl) ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 px-2 text-[#616161]"
-                            onClick={() => void copyLink(store)}
-                          >
-                            <Copy className="size-3.5" />
-                            {copiedId === store.id ? "Copied" : "Copy"}
-                          </Button>
-                          <Link
-                            href={resolveClientStoreShareUrl(store)}
-                            target="_blank"
-                            className="inline-flex h-8 items-center px-2 text-[#616161] hover:text-[#303030]"
-                          >
-                            <ExternalLink className="size-3.5" />
-                          </Link>
-                        </>
-                      ) : (
-                        <span className="text-[12px] text-[#8a8a8a]">—</span>
-                      )}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )}

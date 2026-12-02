@@ -13,8 +13,15 @@ import {
   resolveCollectionProducts,
   resolveHeroButtonAction,
 } from "@/lib/client-store-theme";
-import type { PublicClientStoreProduct } from "@/lib/client-stores";
-import { getProductCardImages } from "@/lib/client-stores";
+import type {
+  PublicClientStoreProduct,
+  StorefrontCatalogEntry,
+} from "@/lib/client-stores";
+import {
+  expandStorefrontCatalog,
+  getProductCardImages,
+  getStorefrontListingTitle,
+} from "@/lib/client-stores";
 import { StoreProductDetailPreview } from "@/components/stores/store-product-detail";
 import { StoreProductCardMedia } from "@/components/stores/store-product-card-media";
 import { StoreProductCommerceMeta } from "@/components/stores/store-product-commerce-meta";
@@ -45,6 +52,16 @@ function productsForSection(
   return resolveCollectionProducts(collection, products);
 }
 
+function catalogForSection(
+  section: ClientStoreSection,
+  products: PublicClientStoreProduct[],
+  collections: ClientStoreCollection[]
+): StorefrontCatalogEntry[] {
+  return expandStorefrontCatalog(
+    productsForSection(section, products, collections)
+  );
+}
+
 function cardShadowClass(
   shadow?: StoreSectionSettings["cardShadow"]
 ): string {
@@ -60,22 +77,30 @@ function cardShadowClass(
 }
 
 function ProductCard({
-  product,
+  entry,
   onSelect,
   showPrices = true,
   cardBackgroundMode = "auto",
   cardBackgroundColor = "#ffffff",
   cardShadow = "soft",
 }: {
-  product: PublicClientStoreProduct;
-  onSelect?: (product: PublicClientStoreProduct) => void;
+  entry: StorefrontCatalogEntry;
+  onSelect?: (
+    product: PublicClientStoreProduct,
+    options?: { color?: string }
+  ) => void;
   showPrices?: boolean;
   cardBackgroundMode?: StoreSectionSettings["cardBackgroundMode"];
   cardBackgroundColor?: string;
   cardShadow?: StoreSectionSettings["cardShadow"];
 }) {
-  const { front: imageUrl } = getProductCardImages(product);
+  const { product, lockedColor } = entry;
+  const { front: imageUrl } = getProductCardImages(product, lockedColor);
   const [autoBg, setAutoBg] = useState<string | null>(null);
+  const title = getStorefrontListingTitle(product, lockedColor);
+  const subtitle = [product.brand, lockedColor || product.color]
+    .filter(Boolean)
+    .join(" · ");
 
   useEffect(() => {
     let cancelled = false;
@@ -99,21 +124,20 @@ function ProductCard({
   return (
     <button
       type="button"
-      onClick={() => onSelect?.(product)}
+      onClick={() => onSelect?.(product, { color: lockedColor })}
       className="group w-full text-left"
     >
       <StoreProductCardMedia
         product={product}
+        colorName={lockedColor}
         className={cardShadowClass(cardShadow)}
         style={{ background: mediaBg }}
       />
       <p className="mt-3 text-[13px] font-medium leading-snug text-[#303030]">
-        {product.name}
+        {title}
       </p>
-      {[product.brand, product.color].filter(Boolean).join(" · ") ? (
-        <p className="mt-1 text-[12px] text-[#8a8a8a]">
-          {[product.brand, product.color].filter(Boolean).join(" · ")}
-        </p>
+      {subtitle ? (
+        <p className="mt-1 text-[12px] text-[#8a8a8a]">{subtitle}</p>
       ) : null}
       <StoreProductCommerceMeta product={product} />
       {showPrices && product.sellPrice != null ? (
@@ -149,7 +173,10 @@ export function StoreSectionRenderer({
   previewProduct?: PublicClientStoreProduct | null;
   productDetailSlot?: ReactNode;
   theme?: ClientStoreTheme;
-  onSelectProduct?: (product: PublicClientStoreProduct) => void;
+  onSelectProduct?: (
+    product: PublicClientStoreProduct,
+    options?: { color?: string }
+  ) => void;
   onSelectCollection?: (collection: ClientStoreCollection) => void;
   onNavigate?: (action: StoreNavAction) => void;
 }) {
@@ -453,7 +480,7 @@ export function StoreSectionRenderer({
   }
 
   // featured_collection | product_grid
-  const list = productsForSection(section, products, collections);
+  const list = catalogForSection(section, products, collections);
   return (
     <section style={{ background: bg, color }}>
       <div
@@ -476,10 +503,10 @@ export function StoreSectionRenderer({
           </p>
         ) : (
           <div className={cn("grid gap-x-4 gap-y-8 sm:gap-x-6", gridClass)}>
-            {list.map((product) => (
+            {list.map((entry) => (
               <ProductCard
-                key={product.id}
-                product={product}
+                key={entry.key}
+                entry={entry}
                 onSelect={onSelectProduct}
                 showPrices={showPrices}
                 cardBackgroundMode={settings.cardBackgroundMode || "auto"}

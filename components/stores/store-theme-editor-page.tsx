@@ -21,6 +21,7 @@ import {
   type ClientStoreTheme,
 } from "@/lib/client-store-theme";
 import {
+  clientStoreStaffPreviewPath,
   clientStoreStatusLabel,
   type ClientStore,
 } from "@/lib/client-stores";
@@ -256,6 +257,7 @@ export function StoreThemeEditorPage({
       onExit: exit,
       settingsOpen,
       onSettingsOpenChange: setSettingsOpen,
+      previewPath: clientStoreStaffPreviewPath(store.id),
     });
     return () => setChrome(null);
   }, [

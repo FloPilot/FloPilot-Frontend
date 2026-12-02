@@ -39,6 +39,11 @@ type ProductDetailControls = {
   storeOpen?: boolean;
   brandFallback?: string;
   error?: string | null;
+  /**
+   * When true (color-breakout listings), show the active color as text only —
+   * shoppers pick a different color from its own product card.
+   */
+  lockColor?: boolean;
 };
 
 function cardShadowClass(
@@ -420,7 +425,9 @@ export function StoreProductDetailInteractive({
               "Product"}
           </p>
           <h1 className="mt-2 text-[1.75rem] font-semibold tracking-tight sm:text-[2rem]">
-            {product.name}
+            {controls.lockColor && controls.color
+              ? `${product.name} — ${controls.color}`
+              : product.name}
           </h1>
           <p className="mt-3 text-[1.25rem] font-semibold tabular-nums">
             {product.sellPrice != null ? (
@@ -455,7 +462,9 @@ export function StoreProductDetailInteractive({
           ) : null}
           {settings.body ? (
             <p className="mt-3 text-[13px] leading-relaxed opacity-70">
-              {settings.body}
+              {controls.lockColor
+                ? "Choose your size, then add it to your cart."
+                : settings.body}
             </p>
           ) : null}
 
@@ -467,37 +476,56 @@ export function StoreProductDetailInteractive({
                   <span className="text-[12px] opacity-70">{controls.color}</span>
                 ) : null}
               </div>
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                {colorNames.map((option) => {
-                  const variant = product.colorVariants?.find(
-                    (entry) => entry.name === option
-                  );
-                  const active = controls.color === option;
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      data-variant-pill=""
-                      style={{ borderRadius: "var(--store-pill-radius, 6px)" }}
-                      onClick={() => controls.onColorChange(option)}
-                      className={cn(
-                        "inline-flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors",
-                        active
-                          ? "border-[#303030] bg-[#303030] text-white"
-                          : "border-[#e3e3e3] text-[#616161] hover:border-[#c9cccf]"
-                      )}
-                    >
-                      {variant?.colorHex ? (
-                        <span
-                          className="size-3.5 rounded-full border border-black/10"
-                          style={{ background: variant.colorHex }}
-                        />
-                      ) : null}
-                      {option}
-                    </button>
-                  );
-                })}
-              </div>
+              {controls.lockColor ? (
+                <div className="mt-2.5 inline-flex items-center gap-2 rounded-md border border-[#e3e3e3] bg-[#fafafa] px-3 py-2 text-[13px] text-[#303030]">
+                  {product.colorVariants?.find(
+                    (entry) => entry.name === controls.color
+                  )?.colorHex ? (
+                    <span
+                      className="size-3.5 rounded-full border border-black/10"
+                      style={{
+                        background:
+                          product.colorVariants?.find(
+                            (entry) => entry.name === controls.color
+                          )?.colorHex || undefined,
+                      }}
+                    />
+                  ) : null}
+                  {controls.color || colorNames[0]}
+                </div>
+              ) : (
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {colorNames.map((option) => {
+                    const variant = product.colorVariants?.find(
+                      (entry) => entry.name === option
+                    );
+                    const active = controls.color === option;
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        data-variant-pill=""
+                        style={{ borderRadius: "var(--store-pill-radius, 6px)" }}
+                        onClick={() => controls.onColorChange(option)}
+                        className={cn(
+                          "inline-flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors",
+                          active
+                            ? "border-[#303030] bg-[#303030] text-white"
+                            : "border-[#e3e3e3] text-[#616161] hover:border-[#c9cccf]"
+                        )}
+                      >
+                        {variant?.colorHex ? (
+                          <span
+                            className="size-3.5 rounded-full border border-black/10"
+                            style={{ background: variant.colorHex }}
+                          />
+                        ) : null}
+                        {option}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : null}
 
