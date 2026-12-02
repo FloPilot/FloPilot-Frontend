@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { FloPilotWatermark } from "@/components/branding/flopilot-watermark";
 import { PublicReviewStorefrontView } from "@/components/stores/public-review-storefront-view";
+import { StoreFooter } from "@/components/stores/store-footer";
 import { StoreHeader } from "@/components/stores/store-header";
 import { StoreProductCardMedia } from "@/components/stores/store-product-card-media";
 import { StoreProductCommerceMeta } from "@/components/stores/store-product-commerce-meta";
@@ -44,6 +45,8 @@ import {
   ensureStoreTheme,
   resolveCollectionProducts,
   resolveNavItemAction,
+  themeDesignClassName,
+  themeDesignStyle,
   type ClientStoreNavItem,
   type StoreNavAction,
 } from "@/lib/client-store-theme";
@@ -65,6 +68,7 @@ import {
 } from "@/lib/production-customer-colors";
 import { DEFAULT_PRIMARY_COLOR } from "@/lib/tenant-branding";
 import { formatCurrency } from "@/lib/format";
+import { storeThemeFontClassName } from "@/lib/store-theme-fonts";
 import { cn } from "@/lib/utils";
 
 type CartLine = {
@@ -109,9 +113,23 @@ function accentFor(key?: string): CustomerAccent {
 }
 
 
-export function PublicStorefrontView({ token }: { token: string }) {
-  const [store, setStore] = useState<PublicClientStore | null>(null);
-  const [loading, setLoading] = useState(true);
+export function PublicStorefrontView({
+  token,
+  initialStore,
+  previewMode = false,
+}: {
+  /** Public share path / JWT. Optional when `initialStore` is provided for staff preview. */
+  token?: string;
+  /** Preloaded store for staff preview (drafts included). */
+  initialStore?: PublicClientStore | null;
+  /** Staff-only: skip public API, analytics, and real checkout. */
+  previewMode?: boolean;
+}) {
+  const cartKey = token || (initialStore ? `preview:${initialStore.shareId}` : "preview");
+  const [store, setStore] = useState<PublicClientStore | null>(
+    initialStore || null
+  );
+  const [loading, setLoading] = useState(!initialStore);
   const [error, setError] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [employeeCode, setEmployeeCode] = useState("");
@@ -137,12 +155,18 @@ export function PublicStorefrontView({ token }: { token: string }) {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [notes, setNotes] = useState("");
+  const [shipLine1, setShipLine1] = useState("");
+  const [shipLine2, setShipLine2] = useState("");
+  const [shipCity, setShipCity] = useState("");
+  const [shipState, setShipState] = useState("");
+  const [shipPostal, setShipPostal] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [paidOnline, setPaidOnline] = useState(false);
   const searchParams = useSearchParams();
 
   useEffect(() => {
+    if (previewMode || !token) return;
     try {
       const key = "flopilot-client-store-visitor";
       let visitorId = localStorage.getItem(key);
@@ -161,7 +185,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
     } catch {
       // Storage may be unavailable in private browsing contexts.
     }
-  }, [token]);
+  }, [token, previewMode]);
 
   const openCart = useCallback(() => {
     setCheckoutStep("cart");
@@ -179,6 +203,16 @@ export function PublicStorefrontView({ token }: { token: string }) {
 
   const load = useCallback(
     async (opts?: { password?: string; employeeCode?: string }) => {
+      if (previewMode) {
+        if (initialStore) setStore(initialStore);
+        setLoading(false);
+        return;
+      }
+      if (!token) {
+        setError("Missing store link.");
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setError(null);
       setAccessError(null);
@@ -210,10 +244,16 @@ export function PublicStorefrontView({ token }: { token: string }) {
         setLoading(false);
       }
     },
-    [token, password, employeeCode]
+    [token, password, employeeCode, previewMode, initialStore]
   );
 
   useEffect(() => {
+    if (previewMode) {
+      if (initialStore) setStore(initialStore);
+      setLoading(false);
+      return;
+    }
+    if (!token) return;
     let saved = "";
     try {
       saved = sessionStorage.getItem(`store-employee-code:${token}`) || "";
@@ -223,7 +263,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
     if (saved) setEmployeeCode(saved);
     void load({ employeeCode: saved || undefined });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, previewMode, initialStore]);
 
   useEffect(() => {
     if (!store?.employee) return;
@@ -236,15 +276,15 @@ export function PublicStorefrontView({ token }: { token: string }) {
       setPaidOnline(true);
       setSubmitted(true);
       setCart([]);
-      clearClientStoreCart(token);
+      clearClientStoreCart(cartKey);
     }
-  }, [searchParams, token]);
+  }, [searchParams, cartKey]);
 
   useEffect(() => {
-    const stored = readClientStoreCart(token);
+    const stored = readClientStoreCart(cartKey);
     setCart(stored);
     setCartHydrated(true);
-  }, [token]);
+  }, [cartKey]);
 
   useEffect(() => {
     if (!store?.products?.length || !cartHydrated) return;
@@ -265,8 +305,8 @@ export function PublicStorefrontView({ token }: { token: string }) {
 
   useEffect(() => {
     if (!cartHydrated) return;
-    writeClientStoreCart(token, cart);
-  }, [cart, cartHydrated, token]);
+    writeClientStoreCart(cartKey, cart);
+  }, [cart, cartHydrated, cartKey]);
 
   useEffect(() => {
     if (!store || !cartHydrated) return;
@@ -479,13 +519,47 @@ export function PublicStorefrontView({ token }: { token: string }) {
 
   const submitOrder = async () => {
     if (!store) return;
+    if (previewMode) {
+      setError(
+        "This is a preview — publish the store to take real orders from this link."
+      );
+      return;
+    }
+    if (!token) {
+      setError("Missing store link.");
+      return;
+    }
     if (store.settings.collectEmail !== false && !email.trim()) {
       setError("Email is required.");
       return;
     }
+    if (store.settings.collectPhone && !phone.trim()) {
+      setError("Phone number is required.");
+      return;
+    }
+    if (store.settings.collectShippingAddress) {
+      if (
+        !shipLine1.trim() ||
+        !shipCity.trim() ||
+        !shipState.trim() ||
+        !shipPostal.trim()
+      ) {
+        setError("Please enter your full shipping address.");
+        return;
+      }
+    }
     setSubmitting(true);
     setError(null);
     try {
+      const shippingAddress = store.settings.collectShippingAddress
+        ? {
+            line1: shipLine1.trim(),
+            line2: shipLine2.trim() || undefined,
+            city: shipCity.trim(),
+            state: shipState.trim(),
+            postalCode: shipPostal.trim(),
+          }
+        : undefined;
       const payload = {
         name: name.trim(),
         email: email.trim() || undefined,
@@ -493,6 +567,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
         notes: notes.trim() || undefined,
         password: password || undefined,
         employeeCode: employeeCode.trim() || undefined,
+        ...(shippingAddress ? { shippingAddress } : {}),
         items: cart.map((line) => ({
           productId: line.productId,
           size: line.size,
@@ -511,7 +586,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
           setSubmitted(true);
           setPaidOnline(true);
           setCart([]);
-          clearClientStoreCart(token);
+          clearClientStoreCart(cartKey);
           setCheckoutOpen(false);
           selectProduct(null, { historyMode: "replace" });
           // Refresh employee balance after full-credit checkout
@@ -529,7 +604,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
       setSubmitted(true);
       setPaidOnline(false);
       setCart([]);
-      clearClientStoreCart(token);
+      clearClientStoreCart(cartKey);
       setCheckoutOpen(false);
       selectProduct(null, { historyMode: "replace" });
     } catch (err) {
@@ -563,6 +638,21 @@ export function PublicStorefrontView({ token }: { token: string }) {
   if (!store) return null;
 
   if (store.mode === "review") {
+    if (previewMode || !token) {
+      return (
+        <div className="flex min-h-dvh items-center justify-center bg-[#f6f6f7] px-4">
+          <div className="max-w-md text-center">
+            <p className="text-[18px] font-semibold text-[#303030]">
+              Review store preview
+            </p>
+            <p className="mt-2 text-[14px] text-[#616161]">
+              Publish this store to open the live review experience, or switch
+              the store to order mode to preview shopping here.
+            </p>
+          </div>
+        </div>
+      );
+    }
     return <PublicReviewStorefrontView token={token} />;
   }
 
@@ -703,7 +793,25 @@ export function PublicStorefrontView({ token }: { token: string }) {
   }
 
   return (
-    <div className="flex h-dvh max-h-dvh flex-col overflow-hidden bg-white">
+    <div
+      className={cn(
+        "flex flex-col overflow-hidden",
+        previewMode ? "h-full max-h-full" : "h-dvh max-h-dvh",
+        storeThemeFontClassName,
+        themeDesignClassName(theme.design)
+      )}
+      style={{
+        ...themeDesignStyle(theme.design),
+        background: store.settings?.pageBackgroundColor || "#ffffff",
+      }}
+    >
+      {previewMode ? (
+        <div className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] font-medium text-amber-950">
+          <Eye className="size-3.5 shrink-0" />
+          Preview mode — browsing the current draft. Checkout stays disabled until
+          you publish.
+        </div>
+      ) : null}
       <StoreHeader
         store={store}
         theme={theme}
@@ -730,7 +838,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
       >
       {!selected ? (
         activeCollection ? (
-          <main className="mx-auto max-w-[1200px] px-4 py-8 sm:px-6 sm:py-10">
+          <main className="mx-auto max-w-[var(--store-content-max,1200px)] px-4 py-8 sm:px-6 sm:py-10">
             <button
               type="button"
               onClick={() => setActiveCollectionId(null)}
@@ -818,7 +926,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
         )
       ) : (
         <div>
-          <div className="mx-auto max-w-[1200px] px-4 pt-6 sm:px-6 sm:pt-8">
+          <div className="mx-auto max-w-[var(--store-content-max,1200px)] px-4 pt-6 sm:px-6 sm:pt-8">
             <button
               type="button"
               onClick={() => selectProduct(null)}
@@ -873,6 +981,7 @@ export function PublicStorefrontView({ token }: { token: string }) {
             ))}
         </div>
       )}
+        <StoreFooter storeName={store.name} footer={theme.footer} />
       </div>
 
       <FloPilotWatermark />
@@ -1235,6 +1344,76 @@ export function PublicStorefrontView({ token }: { token: string }) {
                       />
                     </div>
                   ) : null}
+                  {store.settings.collectShippingAddress ? (
+                    <div className="space-y-3 rounded-xl border border-[#ebebeb] bg-white px-3.5 py-3">
+                      <div>
+                        <p className="text-[13px] font-semibold text-[#303030]">
+                          Shipping address
+                        </p>
+                        <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
+                          Where should we ship your order?
+                        </p>
+                      </div>
+                      <div>
+                        <Label className="text-[12px] text-[#616161]">
+                          Address
+                        </Label>
+                        <Input
+                          value={shipLine1}
+                          onChange={(e) => setShipLine1(e.target.value)}
+                          autoComplete="shipping address-line1"
+                          className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
+                          placeholder="Street address"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[12px] text-[#616161]">
+                          Apt, suite, etc. (optional)
+                        </Label>
+                        <Input
+                          value={shipLine2}
+                          onChange={(e) => setShipLine2(e.target.value)}
+                          autoComplete="shipping address-line2"
+                          className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
+                        />
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-1">
+                          <Label className="text-[12px] text-[#616161]">
+                            City
+                          </Label>
+                          <Input
+                            value={shipCity}
+                            onChange={(e) => setShipCity(e.target.value)}
+                            autoComplete="shipping address-level2"
+                            className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-[12px] text-[#616161]">
+                            State
+                          </Label>
+                          <Input
+                            value={shipState}
+                            onChange={(e) => setShipState(e.target.value)}
+                            autoComplete="shipping address-level1"
+                            className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-[12px] text-[#616161]">
+                            ZIP
+                          </Label>
+                          <Input
+                            value={shipPostal}
+                            onChange={(e) => setShipPostal(e.target.value)}
+                            autoComplete="shipping postal-code"
+                            className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
                   <div>
                     <Label className="text-[12px] text-[#616161]">
                       Notes (optional)
@@ -1260,7 +1439,13 @@ export function PublicStorefrontView({ token }: { token: string }) {
                     submitting ||
                     !store.isOpen ||
                     !name.trim() ||
-                    (store.settings.collectEmail !== false && !email.trim())
+                    (store.settings.collectEmail !== false && !email.trim()) ||
+                    (store.settings.collectPhone && !phone.trim()) ||
+                    (store.settings.collectShippingAddress &&
+                      (!shipLine1.trim() ||
+                        !shipCity.trim() ||
+                        !shipState.trim() ||
+                        !shipPostal.trim()))
                   }
                   onClick={() => void submitOrder()}
                   className="h-11 w-full rounded-lg text-[13px] font-semibold text-white transition-opacity hover:opacity-95"

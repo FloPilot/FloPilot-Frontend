@@ -9,7 +9,12 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { staffNav } from "@/lib/staff-nav-theme";
 import { cn } from "@/lib/utils";
 
-export function StaffSidebar() {
+export function StaffSidebar({
+  embedded = false,
+}: {
+  /** When true, fills a parent rail (no outer width/border/hide rules). */
+  embedded?: boolean;
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const { signOut } = useAuth();
@@ -18,9 +23,11 @@ export function StaffSidebar() {
   return (
     <aside
       className={cn(
-        "hidden lg:flex lg:w-[240px] lg:shrink-0 lg:flex-col border-r",
+        "flex h-full w-[240px] shrink-0 flex-col",
         staffNav.sidebar,
-        staffNav.sidebarBorder
+        embedded
+          ? null
+          : cn("hidden border-r lg:flex", staffNav.sidebarBorder)
       )}
     >
       <div className="scroll-pane flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-2 py-3">

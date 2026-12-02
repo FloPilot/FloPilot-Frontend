@@ -20,24 +20,38 @@ import {
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  ArrowLeft,
+  Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Eye,
   EyeOff,
   GripVertical,
   ImagePlus,
-  LayoutTemplate,
   Loader2,
-  Palette,
+  Menu,
+  Monitor,
   Plus,
+  Smartphone,
   Trash2,
   Upload,
   Wand2,
 } from "lucide-react";
-import { CustomerAccentPicker } from "@/components/customers/customer-accent-picker";
 import { DesignStudioEditImageDialog } from "@/components/design-studio/design-studio-edit-image-dialog";
+import { StoreFooter } from "@/components/stores/store-footer";
 import { StoreSectionRenderer } from "@/components/stores/store-section-renderer";
+import {
+  ThemeSettingsPanel,
+  type ThemeSettingId,
+} from "@/components/stores/theme-settings-panel";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -48,9 +62,21 @@ import {
   ensureStoreTheme,
   getPageById,
   heroContentBlockLabel,
+  ensureStoreNavigation,
   normalizeHeroContentOrder,
+  normalizeStoreFooter,
+  normalizeStoreNavLogoSize,
+  normalizeThemeDesign,
   sectionTypeLabel,
+  storeNavHeaderBarClass,
+  storeNavLogoFallbackClass,
+  storeNavLogoImageClass,
+  themeDesignClassName,
+  themeDesignStyle,
   updatePageSections,
+  updateThemeDesign,
+  updateThemeFooter,
+  updateThemeNavigation,
   type ClientStoreCollection,
   type ClientStoreSection,
   type ClientStoreTheme,
@@ -58,10 +84,13 @@ import {
   type StoreHeroImagePosition,
   type StoreSectionType,
 } from "@/lib/client-store-theme";
+import { storeThemeFontClassName } from "@/lib/store-theme-fonts";
 import type { ClientStore } from "@/lib/client-stores";
 import {
   dashboardControlClass,
   dashboardPrimaryButtonClass,
+  dashboardSelectContentClass,
+  dashboardSelectItemClass,
 } from "@/lib/dashboard-styles";
 import {
   CUSTOMER_ACCENT_OPTIONS,
@@ -69,7 +98,13 @@ import {
 } from "@/lib/production-customer-colors";
 import { cn } from "@/lib/utils";
 
-type CustomizeNav = "sections" | "branding";
+type EditorFocus =
+  | { kind: "outline" }
+  | { kind: "header" }
+  | { kind: "footer" }
+  | { kind: "section"; id: string };
+
+type PreviewWidth = "desktop" | "mobile";
 
 const COLOR_PRESETS = [
   "#ffffff",
@@ -99,14 +134,20 @@ const HERO_IMAGE_POSITIONS: {
 
 function SortableSectionRow({
   section,
-  index,
   selected,
+  expanded,
+  expandable,
   onSelect,
+  onToggleExpanded,
+  onToggleEnabled,
 }: {
   section: ClientStoreSection;
-  index: number;
   selected: boolean;
+  expanded: boolean;
+  expandable: boolean;
   onSelect: () => void;
+  onToggleExpanded: () => void;
+  onToggleEnabled: () => void;
 }) {
   const {
     attributes,
@@ -116,6 +157,7 @@ function SortableSectionRow({
     transition,
     isDragging,
   } = useSortable({ id: section.id });
+  const label = section.settings.title || sectionTypeLabel(section.type);
 
   return (
     <div
@@ -125,46 +167,68 @@ function SortableSectionRow({
         transition,
       }}
       className={cn(
-        "group flex w-full items-center gap-1 rounded-lg border px-1 py-1.5 text-left transition-colors",
+        "group flex h-8 w-full items-center gap-0.5 rounded-lg pr-1 text-left",
         isDragging
-          ? "z-20 border-brand-primary/40 bg-white shadow-[0_8px_24px_rgba(26,26,26,0.12)]"
+          ? "z-20 bg-white shadow-[0_8px_24px_rgba(26,26,26,0.12)]"
           : selected
-            ? "border-brand-primary/30 bg-white shadow-sm"
-            : "border-transparent hover:bg-white"
+            ? "bg-[#f1f1f1]"
+            : "hover:bg-[#f6f6f7]"
       )}
     >
       <button
         type="button"
         className={cn(
-          "inline-flex size-7 shrink-0 cursor-grab items-center justify-center rounded-md text-[#c0c0c4] transition-colors",
-          "hover:bg-[#f1f1f1] hover:text-[#616161] active:cursor-grabbing",
+          "inline-flex size-6 shrink-0 cursor-grab items-center justify-center rounded-md text-[#c0c0c4]",
+          "hover:text-[#616161] active:cursor-grabbing",
           isDragging && "cursor-grabbing text-[#616161]"
         )}
-        aria-label={`Drag ${section.settings.title || sectionTypeLabel(section.type)}`}
+        aria-label={`Drag ${label}`}
         {...attributes}
         {...listeners}
       >
         <GripVertical className="size-3.5" />
       </button>
+      {expandable ? (
+        <button
+          type="button"
+          onClick={onToggleExpanded}
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded text-[#616161] hover:bg-[#ebebeb]"
+          aria-label={expanded ? `Collapse ${label}` : `Expand ${label}`}
+        >
+          <ChevronRight
+            className={cn(
+              "size-3.5 transition-transform",
+              expanded && "rotate-90"
+            )}
+          />
+        </button>
+      ) : (
+        <span className="size-5 shrink-0" />
+      )}
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left"
+        className="min-w-0 flex-1 truncate text-left text-[13px] text-[#303030]"
       >
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[12px] font-medium text-[#303030]">
-            {section.settings.title || sectionTypeLabel(section.type)}
-          </p>
-          <p className="text-[11px] text-[#8a8a8a]">
-            {sectionTypeLabel(section.type)}
-          </p>
-        </div>
-        {!section.enabled ? (
-          <EyeOff className="size-3.5 shrink-0 text-[#8a8a8a]" />
-        ) : null}
-        <span className="text-[10px] tabular-nums text-[#c0c0c4]">
-          {index + 1}
-        </span>
+        {label}
+      </button>
+      <button
+        type="button"
+        onClick={onToggleEnabled}
+        className={cn(
+          "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-[#8a8a8a]",
+          section.enabled
+            ? "opacity-0 group-hover:opacity-100 focus:opacity-100"
+            : "opacity-100"
+        )}
+        aria-label={section.enabled ? `Hide ${label}` : `Show ${label}`}
+        title={section.enabled ? "Hide section" : "Show section"}
+      >
+        {section.enabled ? (
+          <Eye className="size-3.5" />
+        ) : (
+          <EyeOff className="size-3.5" />
+        )}
       </button>
     </div>
   );
@@ -241,12 +305,20 @@ export function StoreCustomizeBuilder({
   onPageBackgroundColorChange,
   onSave,
   onUploadLogo,
-  onUploadHero,
   onClearLogo,
-  onClearHero,
+  logoOriginalUrl,
+  onLogoUrlChange,
+  onHomeHeroDraftChange,
   saving,
   uploadingAsset,
   showSave = true,
+  onExit,
+  editorTitle = "Theme editor",
+  previewWidth: previewWidthProp,
+  onPreviewWidthChange,
+  hideToolbar = false,
+  themeSettingsOpen = false,
+  onThemeSettingsOpenChange,
 }: {
   store: ClientStore;
   theme: ClientStoreTheme;
@@ -266,28 +338,60 @@ export function StoreCustomizeBuilder({
   onUploadHero: (file: File | null) => void;
   onClearLogo: () => void;
   onClearHero: () => void;
+  /** Restore target when toggling Remove background off in the logo editor. */
+  logoOriginalUrl?: string;
+  /** Apply a cleaned / edited logo data URL (or remote URL) without re-uploading a file. */
+  onLogoUrlChange?: (url: string) => void;
+  /** Keeps the header hero image in sync when the home hero section image changes. */
+  onHomeHeroDraftChange?: (url: string) => void;
   saving: boolean;
   uploadingAsset: "logo" | "hero" | null;
   showSave?: boolean;
+  /** When set, shows Exit back to Themes overview (Shopify-style editor shell). */
+  onExit?: () => void;
+  editorTitle?: string;
+  previewWidth?: PreviewWidth;
+  onPreviewWidthChange?: (width: PreviewWidth) => void;
+  /** Hide the in-canvas bar when the app header is the theme editor header. */
+  hideToolbar?: boolean;
+  /** Replaces the Header / Template list with theme settings. */
+  themeSettingsOpen?: boolean;
+  onThemeSettingsOpenChange?: (open: boolean) => void;
 }) {
   const activePage = getPageById(theme, activePageId);
   const pageSections = activePage?.sections || [];
 
-  const [nav, setNav] = useState<CustomizeNav>("sections");
-  const [selectedSectionId, setSelectedSectionId] = useState<string | null>(
-    pageSections[0]?.id || null
-  );
+  const [focus, setFocus] = useState<EditorFocus>({ kind: "outline" });
+  const [expandedSectionIds, setExpandedSectionIds] = useState<string[]>([]);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [internalPreviewWidth, setInternalPreviewWidth] =
+    useState<PreviewWidth>("desktop");
+  const previewWidth = previewWidthProp ?? internalPreviewWidth;
+  const setPreviewWidth = onPreviewWidthChange ?? setInternalPreviewWidth;
   const [uploadingField, setUploadingField] = useState<string | null>(null);
+  const [themeSettingId, setThemeSettingId] = useState<ThemeSettingId | null>(
+    null
+  );
+  const themeDesign = normalizeThemeDesign(theme.design);
 
   useEffect(() => {
-    setSelectedSectionId(pageSections[0]?.id || null);
+    setFocus({ kind: "outline" });
+    setLibraryOpen(false);
   }, [activePage?.id]);
+
+  useEffect(() => {
+    if (themeSettingsOpen) {
+      setLibraryOpen(false);
+      return;
+    }
+    setThemeSettingId(null);
+  }, [themeSettingsOpen]);
 
   const accent =
     CUSTOMER_ACCENT_OPTIONS.find((opt) => opt.key === accentColorKey) ||
     CUSTOMER_ACCENT_OPTIONS[0];
 
+  const selectedSectionId = focus.kind === "section" ? focus.id : null;
   const selectedSection =
     pageSections.find((section) => section.id === selectedSectionId) || null;
 
@@ -349,9 +453,11 @@ export function StoreCustomizeBuilder({
   const addSection = (type: StoreSectionType) => {
     const section = createSectionFromWidget(type, pageSections.length);
     updateSections([...pageSections, section]);
-    setSelectedSectionId(section.id);
+    setFocus({ kind: "section", id: section.id });
+    setExpandedSectionIds((current) =>
+      current.includes(section.id) ? current : [...current, section.id]
+    );
     setLibraryOpen(false);
-    setNav("sections");
   };
 
   const moveSection = (sectionId: string, direction: -1 | 1) => {
@@ -393,8 +499,44 @@ export function StoreCustomizeBuilder({
     const next = pageSections.filter((section) => section.id !== sectionId);
     updateSections(next);
     if (selectedSectionId === sectionId) {
-      setSelectedSectionId(next[0]?.id || null);
+      setFocus({ kind: "outline" });
     }
+  };
+
+  const navigation = ensureStoreNavigation(theme.navigation, theme.pages);
+  const footer = normalizeStoreFooter(theme.footer);
+  const patchNavigation = (
+    patch: Partial<typeof navigation>
+  ) => {
+    onThemeChange(
+      updateThemeNavigation(theme, {
+        ...navigation,
+        ...patch,
+      })
+    );
+  };
+
+  const openFooter = () => {
+    setLibraryOpen(false);
+    onThemeSettingsOpenChange?.(false);
+    setFocus({ kind: "footer" });
+  };
+
+  const openSection = (sectionId: string) => {
+    setLibraryOpen(false);
+    onThemeSettingsOpenChange?.(false);
+    setFocus({ kind: "section", id: sectionId });
+    setExpandedSectionIds((current) =>
+      current.includes(sectionId) ? current : [...current, sectionId]
+    );
+  };
+
+  const toggleExpanded = (sectionId: string) => {
+    setExpandedSectionIds((current) =>
+      current.includes(sectionId)
+        ? current.filter((id) => id !== sectionId)
+        : [...current, sectionId]
+    );
   };
 
   const availableWidgets = useMemo(() => {
@@ -425,361 +567,682 @@ export function StoreCustomizeBuilder({
     }
   };
 
+  const pageSelectStyle = {
+    backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="%238a8a8a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>'
+    )}")`,
+  };
+
   return (
-    <div className="overflow-hidden rounded-xl border border-[#e3e3e3] bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ebebeb] px-4 py-3">
-        <div className="flex gap-1 rounded-lg border border-[#e3e3e3] bg-[#f4f4f5] p-1">
-          <div className="mr-2 min-w-[140px] sm:min-w-[160px]">
-            <select
-              value={activePage?.id || ""}
-              onChange={(e) => {
-                onActivePageChange(e.target.value);
-                const page = theme.pages.find((row) => row.id === e.target.value);
-                setSelectedSectionId(page?.sections[0]?.id || null);
-                setNav("sections");
-              }}
-              className="h-8 w-full appearance-none rounded-md border border-[#e3e3e3] bg-white bg-[length:12px] bg-[right_10px_center] bg-no-repeat pl-2.5 pr-8 text-[12px] font-medium text-[#303030]"
-              style={{
-                backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(
-                  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="%238a8a8a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>'
-                )}")`,
-              }}
-            >
-              {theme.pages.map((page) => (
-                <option key={page.id} value={page.id}>
-                  {page.title}
-                </option>
-              ))}
-            </select>
-          </div>
-          {(
-            [
-              ["sections", "Sections", LayoutTemplate],
-              ["branding", "Branding", Palette],
-            ] as const
-          ).map(([id, label, Icon]) => (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white">
+      <h2 className="sr-only">{editorTitle}</h2>
+      {hideToolbar ? null : (
+      <div className="relative flex h-12 shrink-0 items-center gap-2 border-b border-[#ebebeb] px-3">
+        {onExit ? (
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-[#303030] hover:bg-[#f1f1f1]"
+          >
+            <ArrowLeft className="size-3.5" />
+            Exit
+          </button>
+        ) : null}
+        <select
+          value={activePage?.id || ""}
+          onChange={(event) => onActivePageChange(event.target.value)}
+          aria-label="Template"
+          className="h-8 max-w-[220px] appearance-none rounded-lg border border-[#e3e3e3] bg-white bg-[length:12px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-7 text-[13px] font-medium text-[#303030]"
+          style={pageSelectStyle}
+        >
+          {theme.pages.map((page) => (
+            <option key={page.id} value={page.id}>
+              {page.title}
+            </option>
+          ))}
+        </select>
+        <div className="pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center gap-2 md:flex">
+          <span className="max-w-[220px] truncate text-[13px] font-medium text-[#303030]">
+            {store.name}
+          </span>
+          <span className="rounded-md bg-[#cdfee1] px-1.5 py-0.5 text-[11px] font-semibold text-[#0c5132]">
+            Current
+          </span>
+        </div>
+        <div className="ml-auto flex items-center gap-1.5">
+          <div className="flex rounded-lg border border-[#e3e3e3] p-0.5">
             <button
-              key={id}
               type="button"
-              onClick={() => setNav(id)}
+              aria-label="Desktop preview"
+              onClick={() => setPreviewWidth("desktop")}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors",
-                nav === id
-                  ? "bg-white text-[#121a2e] shadow-[0_1px_2px_rgba(26,26,26,0.08)]"
-                  : "text-[#616161] hover:text-[#303030]"
+                "inline-flex size-7 items-center justify-center rounded-md",
+                previewWidth === "desktop"
+                  ? "bg-[#f1f1f1] text-[#303030]"
+                  : "text-[#8a8a8a] hover:text-[#303030]"
               )}
             >
-              <Icon className="size-3.5" />
-              {label}
+              <Monitor className="size-3.5" />
             </button>
-          ))}
+            <button
+              type="button"
+              aria-label="Mobile preview"
+              onClick={() => setPreviewWidth("mobile")}
+              className={cn(
+                "inline-flex size-7 items-center justify-center rounded-md",
+                previewWidth === "mobile"
+                  ? "bg-[#f1f1f1] text-[#303030]"
+                  : "text-[#8a8a8a] hover:text-[#303030]"
+              )}
+            >
+              <Smartphone className="size-3.5" />
+            </button>
+          </div>
+          {showSave ? (
+            <Button
+              type="button"
+              className={dashboardPrimaryButtonClass}
+              disabled={saving}
+              onClick={onSave}
+            >
+              {saving ? <Loader2 className="size-4 animate-spin" /> : null}
+              Save
+            </Button>
+          ) : null}
         </div>
-        {showSave ? (
-          <Button
-            type="button"
-            className={dashboardPrimaryButtonClass}
-            disabled={saving}
-            onClick={onSave}
-          >
-            {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-            Save customize
-          </Button>
-        ) : null}
       </div>
+      )}
 
-      <div className="grid min-h-[640px] lg:h-[min(760px,calc(100vh-8rem))] lg:min-h-0 lg:grid-cols-[220px_minmax(0,1fr)_300px]">
-        {/* Left rail */}
-        <aside className="border-b border-[#ebebeb] bg-[#fafafa] lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r">
-          {nav === "sections" ? (
-            <div className="flex h-full flex-col">
-              <div className="flex items-center justify-between px-3 py-3">
-                <div>
-                  <p className="text-[12px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
-                    Page sections
-                  </p>
-                  <p className="mt-0.5 text-[10px] text-[#a0a0a0]">
-                    Drag the grip to rearrange
-                  </p>
-                </div>
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <aside className="flex max-h-[46vh] min-h-0 w-full shrink-0 flex-col border-b border-[#ebebeb] bg-white lg:max-h-none lg:w-[280px] lg:border-b-0 lg:border-r">
+          {libraryOpen ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <button
+                type="button"
+                onClick={() => setLibraryOpen(false)}
+                className="flex h-11 shrink-0 items-center gap-2 border-b border-[#ebebeb] px-3 text-left text-[13px] font-semibold text-[#303030] hover:bg-[#fafafa]"
+              >
+                <ArrowLeft className="size-3.5" />
+                Add section
+              </button>
+              <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                {availableWidgets.map((widget) => (
+                  <button
+                    key={widget.type}
+                    type="button"
+                    onClick={() => addSection(widget.type)}
+                    className="w-full rounded-lg px-2.5 py-2 text-left hover:bg-[#f6f6f7]"
+                  >
+                    <p className="text-[13px] font-medium text-[#303030]">
+                      {widget.label}
+                    </p>
+                    <p className="text-[12px] leading-snug text-[#8a8a8a]">
+                      {widget.description}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : themeSettingsOpen ? (
+            <ThemeSettingsPanel
+              activeId={themeSettingId}
+              onOpen={setThemeSettingId}
+              onBack={() => setThemeSettingId(null)}
+              design={themeDesign}
+              onDesignChange={(patch) =>
+                onThemeChange(updateThemeDesign(theme, patch))
+              }
+              accentColorKey={accentColorKey}
+              onAccentChange={onAccentChange}
+              pageBackgroundColor={pageBackgroundColor || "#ffffff"}
+              onPageBackgroundColorChange={(value) =>
+                onPageBackgroundColorChange?.(value)
+              }
+              headline={headline}
+              description={description}
+              onHeadlineChange={onHeadlineChange}
+              onDescriptionChange={onDescriptionChange}
+              logoUrl={store.logoUrl}
+              logoOriginalUrl={logoOriginalUrl || store.logoUrl}
+              uploadingLogo={uploadingAsset === "logo"}
+              onUploadLogo={onUploadLogo}
+              onClearLogo={onClearLogo}
+              onLogoUrlChange={onLogoUrlChange}
+              customerId={store.customerId}
+              storeName={store.name}
+            />
+          ) : focus.kind === "header" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <button
+                type="button"
+                onClick={() => setFocus({ kind: "outline" })}
+                className="flex h-11 shrink-0 items-center gap-2 border-b border-[#ebebeb] px-3 text-left text-[13px] font-semibold text-[#303030] hover:bg-[#fafafa]"
+              >
+                <ArrowLeft className="size-3.5" />
+                Header
+              </button>
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
+                <p className="text-[12px] leading-relaxed text-[#8a8a8a]">
+                  Logo, store name, and the links across the top of the store.
+                </p>
+                <AssetUploadField
+                  label="Logo"
+                  url={
+                    navigation.logoMode === "none" ? undefined : store.logoUrl
+                  }
+                  originalUrl={logoOriginalUrl || store.logoUrl}
+                  uploading={uploadingAsset === "logo"}
+                  editLabel="Store logo"
+                  onUpload={(file) => {
+                    patchNavigation({ logoMode: "store" });
+                    onUploadLogo(file);
+                  }}
+                  onClear={() => {
+                    patchNavigation({ logoMode: "none" });
+                    onClearLogo();
+                  }}
+                  onApplyEdited={
+                    onLogoUrlChange
+                      ? (cleanUrl) => {
+                          patchNavigation({ logoMode: "store" });
+                          onLogoUrlChange(cleanUrl);
+                        }
+                      : undefined
+                  }
+                />
+                <SegmentedChoices
+                  label="Logo"
+                  value={navigation.logoMode === "none" ? "hide" : "show"}
+                  options={[
+                    { value: "show", label: "Show" },
+                    { value: "hide", label: "Hide" },
+                  ]}
+                  onChange={(value) =>
+                    patchNavigation({
+                      logoMode: value === "hide" ? "none" : "store",
+                    })
+                  }
+                />
+                {navigation.logoMode !== "none" ? (
+                  <SegmentedChoices
+                    label="Logo size"
+                    value={normalizeStoreNavLogoSize(navigation.logoSize)}
+                    columns={3}
+                    options={[
+                      { value: "small", label: "Small" },
+                      { value: "medium", label: "Medium" },
+                      { value: "large", label: "Large" },
+                    ]}
+                    onChange={(logoSize) => patchNavigation({ logoSize })}
+                  />
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => setLibraryOpen((open) => !open)}
-                  className="inline-flex size-7 items-center justify-center rounded-md border border-[#e3e3e3] bg-white text-[#303030] hover:bg-[#f6f6f7]"
-                  title="Add section"
-                >
-                  <Plus className="size-3.5" />
-                </button>
-              </div>
-              {libraryOpen ? (
-                <div className="mx-3 mb-3 space-y-1 rounded-lg border border-[#e3e3e3] bg-white p-2">
-                  <p className="px-1 pb-1 text-[11px] font-medium text-[#8a8a8a]">
-                    Widget library
-                  </p>
-                  {availableWidgets.map((widget) => (
-                    <button
-                      key={widget.type}
-                      type="button"
-                      onClick={() => addSection(widget.type)}
-                      className="w-full rounded-md px-2 py-2 text-left hover:bg-[#f6f6f7]"
-                    >
-                      <p className="text-[12px] font-medium text-[#303030]">
-                        {widget.label}
-                      </p>
-                      <p className="text-[11px] text-[#8a8a8a]">
-                        {widget.description}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <div className="flex-1 overflow-y-auto px-2 pb-3">
-                {pageSections.length === 0 ? (
-                  <p className="px-2 py-8 text-center text-[12px] text-[#8a8a8a]">
-                    Add a section from the widget library.
-                  </p>
-                ) : (
-                  <DndContext
-                    sensors={sectionSensors}
-                    collisionDetection={closestCenter}
-                    modifiers={[restrictToVerticalAxis]}
-                    onDragEnd={handleSectionDragEnd}
-                  >
-                    <SortableContext
-                      items={pageSections.map((section) => section.id)}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      <div className="space-y-1">
-                        {pageSections.map((section, index) => (
-                          <SortableSectionRow
-                            key={section.id}
-                            section={section}
-                            index={index}
-                            selected={selectedSectionId === section.id}
-                            onSelect={() => setSelectedSectionId(section.id)}
-                          />
-                        ))}
-                      </div>
-                    </SortableContext>
-                  </DndContext>
-                )}
-              </div>
-            </div>
-          ) : null}
-
-
-          {nav === "branding" ? (
-            <div className="px-3 py-4 text-[12px] leading-relaxed text-[#8a8a8a]">
-              Logo, accent color, and legacy hero assets. Page sections control
-              most of what shoppers see.
-            </div>
-          ) : null}
-        </aside>
-
-        {/* Center preview */}
-        <div className="min-h-[420px] overflow-y-auto bg-[#e8e8ea] lg:min-h-0">
-          <div className="mx-auto max-w-[1100px] py-4 sm:py-6">
-            <div
-              className="overflow-hidden rounded-lg border border-[#d4d4d4] shadow-sm"
-              style={{
-                background: pageBackgroundColor || "#ffffff",
-              }}
-            >
-              <div className="flex h-12 items-center justify-between gap-3 border-b border-[#e3e3e3] px-4">
-                <div className="flex min-w-0 items-center gap-2">
-                  {theme.navigation?.logoMode === "none" ? null : (
-                    theme.navigation?.logoMode === "custom" &&
-                    theme.navigation.customLogoUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={theme.navigation.customLogoUrl}
-                        alt=""
-                        className="h-7 w-auto object-contain"
-                      />
-                    ) : store.logoUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={store.logoUrl}
-                        alt=""
-                        className="h-7 w-auto object-contain"
-                      />
-                    ) : (
-                      <span className="text-[12px] font-semibold text-[#303030]">
-                        {store.name}
-                      </span>
-                    )
+                  onClick={() =>
+                    patchNavigation({
+                      showStoreName: navigation.showStoreName === false,
+                    })
+                  }
+                  className={cn(
+                    "flex h-9 w-full items-center justify-between rounded-lg border px-2.5 text-[13px]",
+                    navigation.showStoreName !== false
+                      ? "border-[#303030] bg-[#f6f6f7] text-[#303030]"
+                      : "border-[#e3e3e3] text-[#616161] hover:bg-[#fafafa]"
                   )}
-                  {theme.navigation?.showStoreName !== false &&
-                  (store.logoUrl ||
-                    theme.navigation?.logoMode === "custom" ||
-                    theme.navigation?.logoMode === "none") ? (
-                    <span className="truncate text-[12px] font-semibold text-[#303030]">
-                      {store.name}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="flex min-w-0 items-center gap-1 overflow-hidden">
-                  {(theme.navigation?.items || [])
-                    .filter((item) => item.enabled !== false)
-                    .slice(0, 4)
-                    .map((item) => (
-                      <span
-                        key={item.id}
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-[#8a8a8a]"
-                      >
-                        {item.label}
-                      </span>
-                    ))}
-                  <span className="shrink-0 text-[11px] text-[#8a8a8a]">
-                    Preview
+                >
+                  Store name
+                  <span className="text-[12px] font-medium">
+                    {navigation.showStoreName !== false ? "On" : "Off"}
                   </span>
+                </button>
+                <div>
+                  <Label className="text-[12px]">Menu</Label>
+                  <p className="mt-1 text-[12px] leading-relaxed text-[#8a8a8a]">
+                    Rename or hide a link. Dropdown menus stay under Online
+                    Store, then Settings.
+                  </p>
+                  <div className="mt-2 space-y-1.5">
+                    {navigation.items.map((item) => (
+                      <div key={item.id} className="flex items-center gap-1.5">
+                        <Input
+                          value={item.label}
+                          onChange={(event) =>
+                            patchNavigation({
+                              items: navigation.items.map((entry) =>
+                                entry.id === item.id
+                                  ? { ...entry, label: event.target.value }
+                                  : entry
+                              ),
+                            })
+                          }
+                          className="h-8 border-[#e3e3e3] text-[13px]"
+                        />
+                        <button
+                          type="button"
+                          aria-label={
+                            item.enabled === false ? "Show link" : "Hide link"
+                          }
+                          onClick={() =>
+                            patchNavigation({
+                              items: navigation.items.map((entry) =>
+                                entry.id === item.id
+                                  ? { ...entry, enabled: entry.enabled === false }
+                                  : entry
+                              ),
+                            })
+                          }
+                          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[#616161] hover:bg-[#f1f1f1]"
+                        >
+                          {item.enabled === false ? (
+                            <EyeOff className="size-3.5" />
+                          ) : (
+                            <Eye className="size-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-              {pageSections
-                .filter((section) => section.enabled)
-                .map((section) => (
-                  <div
-                    key={section.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      setNav("sections");
-                      setSelectedSectionId(section.id);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        setNav("sections");
-                        setSelectedSectionId(section.id);
-                      }
-                    }}
-                    className={cn(
-                      "relative outline-none transition-shadow",
-                      selectedSectionId === section.id && nav === "sections"
-                        ? "ring-2 ring-inset ring-brand-primary"
-                        : "hover:ring-1 hover:ring-inset hover:ring-[#c9cccf]"
-                    )}
-                  >
-                    <StoreSectionRenderer
-                      section={section}
-                      products={publicProducts}
-                      collections={theme.collections}
-                      accentHex={accent.hex}
-                      compact
-                      theme={theme}
-                      previewProduct={publicProducts[0] || null}
-                    />
-                  </div>
-                ))}
             </div>
-          </div>
-        </div>
-
-        {/* Right settings */}
-        <aside className="border-t border-[#ebebeb] bg-white lg:min-h-0 lg:overflow-y-auto lg:border-l lg:border-t-0">
-          {nav === "sections" && selectedSection ? (
-            <SectionSettingsPanel
-              section={selectedSection}
-              collections={theme.collections}
-              pages={theme.pages}
-              uploadingField={uploadingField}
-              onUploadImage={uploadImage}
-              onPatchSettings={(patch) =>
-                patchSectionSettings(selectedSection.id, patch)
-              }
-              onToggleEnabled={() =>
-                patchSection(selectedSection.id, {
-                  enabled: !selectedSection.enabled,
-                })
-              }
-              onMoveUp={() => moveSection(selectedSection.id, -1)}
-              onMoveDown={() => moveSection(selectedSection.id, 1)}
-              onRemove={() => removeSection(selectedSection.id)}
-              canRemove={selectedSection.type !== "product_detail"}
-            />
-          ) : null}
-
-
-          {nav === "sections" && !selectedSection ? (
-            <div className="px-4 py-10 text-center text-[13px] text-[#8a8a8a]">
-              Select a section to edit its settings.
-            </div>
-          ) : null}
-
-          {nav === "branding" ? (
-            <div className="space-y-5 px-4 py-4">
-              <div>
-                <Label className="text-[12px]">Headline (legacy)</Label>
-                <Input
-                  value={headline}
-                  onChange={(e) => onHeadlineChange(e.target.value)}
-                  className="mt-1.5 h-9 border-[#e3e3e3] text-[13px]"
-                />
-              </div>
-              <div>
-                <Label className="text-[12px]">Description (legacy)</Label>
-                <Textarea
-                  value={description}
-                  onChange={(e) => onDescriptionChange(e.target.value)}
-                  className="mt-1.5 min-h-[80px] border-[#e3e3e3] text-[13px]"
-                />
-              </div>
-              <div>
-                <Label className="text-[12px]">Accent color</Label>
-                <div className="mt-2">
-                  <CustomerAccentPicker
-                    value={accentColorKey}
-                    onChange={onAccentChange}
-                    customerId={store.customerId}
-                    fallbackKey={store.name}
-                    hint="Used for buttons and highlights on the live store."
+          ) : focus.kind === "footer" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <button
+                type="button"
+                onClick={() => setFocus({ kind: "outline" })}
+                className="flex h-11 shrink-0 items-center gap-2 border-b border-[#ebebeb] px-3 text-left text-[13px] font-semibold text-[#303030] hover:bg-[#fafafa]"
+              >
+                <ArrowLeft className="size-3.5" />
+                Footer
+              </button>
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
+                <p className="text-[12px] leading-relaxed text-[#8a8a8a]">
+                  The note at the bottom of every page.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onThemeChange(
+                      updateThemeFooter(theme, { enabled: !footer.enabled })
+                    )
+                  }
+                  className={cn(
+                    "flex h-9 w-full items-center justify-between rounded-lg border px-2.5 text-[13px]",
+                    footer.enabled
+                      ? "border-[#303030] bg-[#f6f6f7] text-[#303030]"
+                      : "border-[#e3e3e3] text-[#616161] hover:bg-[#fafafa]"
+                  )}
+                >
+                  Footer
+                  <span className="text-[12px] font-medium">
+                    {footer.enabled ? "On" : "Off"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onThemeChange(
+                      updateThemeFooter(theme, {
+                        showStoreName: !footer.showStoreName,
+                      })
+                    )
+                  }
+                  className={cn(
+                    "flex h-9 w-full items-center justify-between rounded-lg border px-2.5 text-[13px]",
+                    footer.showStoreName
+                      ? "border-[#303030] bg-[#f6f6f7] text-[#303030]"
+                      : "border-[#e3e3e3] text-[#616161] hover:bg-[#fafafa]"
+                  )}
+                >
+                  Store name
+                  <span className="text-[12px] font-medium">
+                    {footer.showStoreName ? "On" : "Off"}
+                  </span>
+                </button>
+                <div>
+                  <Label className="text-[12px]">Note</Label>
+                  <Textarea
+                    value={footer.text}
+                    onChange={(event) =>
+                      onThemeChange(
+                        updateThemeFooter(theme, { text: event.target.value })
+                      )
+                    }
+                    placeholder="Questions? Email the shop."
+                    className="mt-1.5 min-h-[88px] border-[#e3e3e3] text-[13px]"
                   />
                 </div>
               </div>
-              {onPageBackgroundColorChange ? (
-                <ColorField
-                  label="Page background"
-                  value={pageBackgroundColor || "#ffffff"}
-                  onChange={onPageBackgroundColorChange}
+            </div>
+          ) : focus.kind === "section" && selectedSection ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <button
+                type="button"
+                onClick={() => setFocus({ kind: "outline" })}
+                className="flex h-11 shrink-0 items-center gap-2 border-b border-[#ebebeb] px-3 text-left text-[13px] font-semibold text-[#303030] hover:bg-[#fafafa]"
+              >
+                <ArrowLeft className="size-3.5" />
+                {activePage?.title || "Template"}
+              </button>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <SectionSettingsPanel
+                  section={selectedSection}
+                  collections={theme.collections}
+                  pages={theme.pages}
+                  uploadingField={uploadingField}
+                  onUploadImage={uploadImage}
+                  onPatchSettings={(patch) =>
+                    patchSectionSettings(selectedSection.id, patch)
+                  }
+                  onToggleEnabled={() =>
+                    patchSection(selectedSection.id, {
+                      enabled: !selectedSection.enabled,
+                    })
+                  }
+                  onMoveUp={() => moveSection(selectedSection.id, -1)}
+                  onMoveDown={() => moveSection(selectedSection.id, 1)}
+                  onRemove={() => removeSection(selectedSection.id)}
+                  canRemove={selectedSection.type !== "product_detail"}
+                  syncHeroImageDraft={activePage?.handle === "home"}
+                  onHeroImageDraft={onHomeHeroDraftChange}
                 />
-              ) : null}
-              <AssetUploadField
-                label="Logo"
-                url={store.logoUrl}
-                uploading={uploadingAsset === "logo"}
-                onUpload={(file) => onUploadLogo(file)}
-                onClear={onClearLogo}
-              />
-              <AssetUploadField
-                label="Default hero image"
-                url={store.heroImageUrl}
-                uploading={uploadingAsset === "hero"}
-                onUpload={(file) => onUploadHero(file)}
-                onClear={onClearHero}
+              </div>
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
+              <p className="px-2 pb-1 text-[12px] font-medium text-[#616161]">
+                Header
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setLibraryOpen(false);
+                  setFocus({ kind: "header" });
+                }}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[#303030] hover:bg-[#f6f6f7]"
+              >
+                <Menu className="size-3.5 shrink-0 text-[#616161]" />
+                <span className="min-w-0 flex-1 truncate">Header</span>
+              </button>
+
+              <p className="px-2 pb-1 pt-4 text-[12px] font-medium text-[#616161]">
+                Template
+              </p>
+              {pageSections.length === 0 ? (
+                <p className="px-2 py-3 text-[12px] leading-relaxed text-[#8a8a8a]">
+                  This page has no sections yet.
+                </p>
+              ) : (
+                <DndContext
+                  sensors={sectionSensors}
+                  collisionDetection={closestCenter}
+                  modifiers={[restrictToVerticalAxis]}
+                  onDragEnd={handleSectionDragEnd}
+                >
+                  <SortableContext
+                    items={pageSections.map((section) => section.id)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    <div>
+                      {pageSections.map((section) => {
+                        const expandable = section.type === "hero";
+                        const expanded = expandedSectionIds.includes(section.id);
+                        const blocks = expandable
+                          ? normalizeHeroContentOrder(
+                              section.settings.heroContentOrder
+                            )
+                          : [];
+                        return (
+                          <div key={section.id}>
+                            <SortableSectionRow
+                              section={section}
+                              selected={selectedSectionId === section.id}
+                              expanded={expanded}
+                              expandable={expandable}
+                              onSelect={() => openSection(section.id)}
+                              onToggleExpanded={() => toggleExpanded(section.id)}
+                              onToggleEnabled={() =>
+                                patchSection(section.id, {
+                                  enabled: !section.enabled,
+                                })
+                              }
+                            />
+                            {expandable && expanded
+                              ? blocks.map((block) => (
+                                  <button
+                                    key={block}
+                                    type="button"
+                                    onClick={() => openSection(section.id)}
+                                    className="ml-8 flex h-7 w-[calc(100%-2rem)] items-center rounded-md px-2 text-left text-[12px] text-[#616161] hover:bg-[#f6f6f7]"
+                                  >
+                                    {heroContentBlockLabel(block)}
+                                  </button>
+                                ))
+                              : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </SortableContext>
+                </DndContext>
+              )}
+              <button
+                type="button"
+                onClick={() => setLibraryOpen(true)}
+                className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-brand-primary hover:bg-[#f4f7ff]"
+              >
+                <Plus className="size-3.5" />
+                Add section
+              </button>
+
+              <p className="px-2 pb-1 pt-4 text-[12px] font-medium text-[#616161]">
+                Footer
+              </p>
+              <button
+                type="button"
+                onClick={openFooter}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[#303030] hover:bg-[#f6f6f7]"
+              >
+                <Menu className="size-3.5 shrink-0 text-[#616161]" />
+                <span className="min-w-0 flex-1 truncate">Footer</span>
+              </button>
+            </div>
+          )}
+        </aside>
+
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#f1f1f1]">
+          <span className="pointer-events-none absolute right-3 top-3 z-10 rounded-md bg-[#1a1a1a]/80 px-2 py-1 text-[11px] font-medium text-white">
+            Online store preview
+          </span>
+          <div
+            className={cn(
+              "min-h-full",
+              storeThemeFontClassName,
+              themeDesignClassName(themeDesign),
+              previewWidth === "mobile" && "mx-auto max-w-[390px] shadow-sm",
+              previewWidth !== "mobile" &&
+                themeDesign.contentWidth === "narrow" &&
+                "mx-auto max-w-[760px] shadow-sm",
+              previewWidth !== "mobile" &&
+                themeDesign.contentWidth === "wide" &&
+                "mx-auto max-w-[1280px]"
+            )}
+            style={{
+              background: pageBackgroundColor || "#ffffff",
+              ...themeDesignStyle(themeDesign),
+            }}
+          >
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setLibraryOpen(false);
+                onThemeSettingsOpenChange?.(false);
+                setFocus({ kind: "header" });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  setLibraryOpen(false);
+                  onThemeSettingsOpenChange?.(false);
+                  setFocus({ kind: "header" });
+                }
+              }}
+              className={cn(
+                "flex items-center justify-between gap-3 border-b border-[#e3e3e3] px-4 outline-none",
+                storeNavHeaderBarClass(
+                  normalizeStoreNavLogoSize(navigation.logoSize)
+                ),
+                focus.kind === "header"
+                  ? "ring-2 ring-inset ring-brand-primary"
+                  : "hover:ring-1 hover:ring-inset hover:ring-[#c9cccf]"
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {navigation.logoMode === "none" ? null : store.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={store.logoUrl}
+                    alt=""
+                    className={storeNavLogoImageClass(
+                      normalizeStoreNavLogoSize(navigation.logoSize)
+                    )}
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      "flex shrink-0 items-center justify-center rounded-md font-semibold text-white",
+                      storeNavLogoFallbackClass(
+                        normalizeStoreNavLogoSize(navigation.logoSize)
+                      )
+                    )}
+                    style={{ background: accent.hex }}
+                  >
+                    {(store.name || "ST").slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+                {navigation.showStoreName !== false ? (
+                  <span className="truncate text-[13px] font-semibold text-[#303030]">
+                    {store.name}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+                {navigation.items
+                  .filter((item) => item.enabled !== false)
+                  .slice(0, previewWidth === "mobile" ? 1 : 4)
+                  .map((item) => (
+                    <span
+                      key={item.id}
+                      className="shrink-0 px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-[#303030]"
+                    >
+                      {item.label}
+                    </span>
+                  ))}
+              </div>
+            </div>
+            {pageSections
+              .filter((section) => section.enabled)
+              .map((section) => (
+                <div
+                  key={section.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openSection(section.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      openSection(section.id);
+                    }
+                  }}
+                  className="group relative outline-none"
+                >
+                  <StoreSectionRenderer
+                    section={section}
+                    products={publicProducts}
+                    collections={theme.collections}
+                    accentHex={accent.hex}
+                    compact={previewWidth === "mobile"}
+                    theme={theme}
+                    previewProduct={publicProducts[0] || null}
+                  />
+                  <div
+                    className={cn(
+                      "pointer-events-none absolute inset-0 z-10",
+                      selectedSectionId === section.id
+                        ? "ring-2 ring-inset ring-brand-primary"
+                        : "ring-1 ring-inset ring-transparent group-hover:ring-[#c9cccf]"
+                    )}
+                  />
+                </div>
+              ))}
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={openFooter}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") openFooter();
+              }}
+              className="group relative outline-none"
+            >
+              {footer.enabled ? (
+                <StoreFooter storeName={store.name} footer={footer} />
+              ) : (
+                <div className="border-t border-dashed border-[#e3e3e3] px-4 py-6 text-center text-[12px] text-[#8a8a8a]">
+                  Footer is hidden
+                </div>
+              )}
+              <div
+                className={cn(
+                  "pointer-events-none absolute inset-0 z-10",
+                  focus.kind === "footer"
+                    ? "ring-2 ring-inset ring-brand-primary"
+                    : "ring-1 ring-inset ring-transparent group-hover:ring-[#c9cccf]"
+                )}
               />
             </div>
-          ) : null}
-        </aside>
+          </div>
+        </div>
       </div>
     </div>
   );
 }
 
+const logoCheckerboardStyle = {
+  backgroundColor: "#f6f6f7",
+  backgroundImage:
+    "linear-gradient(45deg, #ebebeb 25%, transparent 25%), linear-gradient(-45deg, #ebebeb 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #ebebeb 75%), linear-gradient(-45deg, transparent 75%, #ebebeb 75%)",
+  backgroundSize: "12px 12px",
+  backgroundPosition: "0 0, 0 6px, 6px -6px, -6px 0",
+} as const;
+
 function AssetUploadField({
   label,
   url,
+  originalUrl,
   uploading,
   onUpload,
   onClear,
+  onApplyEdited,
+  editLabel = "Logo",
 }: {
   label: string;
   url?: string;
+  originalUrl?: string;
   uploading?: boolean;
   onUpload: (file: File | null) => void;
   onClear: () => void;
+  onApplyEdited?: (cleanUrl: string) => void;
+  editLabel?: string;
 }) {
+  const [editorOpen, setEditorOpen] = useState(false);
+  const canEdit = Boolean(url && onApplyEdited);
+
   return (
     <div>
       <Label className="text-[12px]">{label}</Label>
-      <div className="mt-1.5 flex aspect-[16/10] items-center justify-center overflow-hidden rounded-lg border border-[#e3e3e3] bg-[#f6f6f7]">
+      <div
+        className="mt-1.5 flex aspect-[16/10] items-center justify-center overflow-hidden rounded-lg border border-[#e3e3e3]"
+        style={logoCheckerboardStyle}
+      >
         {uploading ? (
           <Loader2 className="size-4 animate-spin text-[#8a8a8a]" />
         ) : url ? (
@@ -803,17 +1266,52 @@ function AssetUploadField({
             }}
           />
         </label>
+        {canEdit ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-9 border-[#e3e3e3] px-2.5 text-[#616161]"
+            onClick={() => setEditorOpen(true)}
+            title="Remove background / edit logo"
+          >
+            <Wand2 className="size-3.5" />
+          </Button>
+        ) : null}
         {url ? (
           <Button
             type="button"
             variant="ghost"
-            className="h-9 px-2.5 text-[#8a8a8a] hover:text-red-700"
-            onClick={onClear}
+            className="h-9 px-2.5 text-[12px] text-[#8a8a8a] hover:text-red-700"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onClear();
+            }}
           >
             <Trash2 className="size-3.5" />
+            Remove
           </Button>
         ) : null}
       </div>
+      {canEdit ? (
+        <p className="mt-2 text-[11px] leading-relaxed text-[#8a8a8a]">
+          Use the wand to remove a white or solid background — same tools as
+          Mockup builder.
+        </p>
+      ) : null}
+      {url && onApplyEdited ? (
+        <DesignStudioEditImageDialog
+          open={editorOpen}
+          onOpenChange={setEditorOpen}
+          originalUrl={originalUrl || url}
+          workingUrl={url}
+          fileLabel={editLabel}
+          onApply={(result) => {
+            onApplyEdited(result.cleanUrl);
+            setEditorOpen(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -839,7 +1337,9 @@ function ColorField({
             onClick={() => onChange(color)}
             className={cn(
               "size-7 rounded-md border",
-              value === color ? "ring-2 ring-brand-primary/40" : "border-[#e3e3e3]"
+              (value || "").toLowerCase() === color
+                ? "ring-2 ring-brand-primary/40"
+                : "border-[#e3e3e3]"
             )}
             style={{ background: color }}
           />
@@ -851,6 +1351,111 @@ function ColorField({
         placeholder="#ffffff"
         className="mt-2 h-9 border-[#e3e3e3] text-[12px]"
       />
+    </div>
+  );
+}
+
+function SegmentedChoices<T extends string>({
+  label,
+  hint,
+  value,
+  options,
+  onChange,
+  columns = 2,
+}: {
+  label: string;
+  hint?: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+  columns?: 2 | 3 | 4;
+}) {
+  return (
+    <div>
+      <Label className="text-[12px]">{label}</Label>
+      {hint ? (
+        <p className="mt-1 text-[12px] leading-relaxed text-[#8a8a8a]">{hint}</p>
+      ) : null}
+      <div
+        className={cn(
+          "mt-1.5 grid gap-1",
+          columns === 4
+            ? "grid-cols-2"
+            : columns === 3
+              ? "grid-cols-3"
+              : "grid-cols-2"
+        )}
+      >
+        {options.map((option) => {
+          const selected = option.value === value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => onChange(option.value)}
+              className={cn(
+                "h-8 rounded-md border text-[12px] font-medium",
+                selected
+                  ? "border-[#303030] bg-[#f6f6f7] text-[#303030]"
+                  : "border-[#e3e3e3] text-[#616161] hover:bg-[#fafafa]"
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function EditorSelect({
+  label,
+  value,
+  onChange,
+  options,
+  placeholder = "Select",
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string }[];
+  placeholder?: string;
+}) {
+  const selected = options.find((option) => option.value === value);
+  return (
+    <div>
+      <Label className="text-[12px]">{label}</Label>
+      <DropdownMenu>
+        <DropdownMenuTrigger className="mt-1.5 inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[#e3e3e3] bg-white px-2.5 text-left text-[13px] font-medium text-[#303030] outline-none hover:bg-[#fafafa] focus-visible:border-[#c9cccf]">
+          <span className={cn("min-w-0 truncate", !selected && "text-[#8a8a8a]")}>
+            {selected?.label || placeholder}
+          </span>
+          <ChevronDown className="size-3.5 shrink-0 text-[#8a8a8a]" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className={cn(dashboardSelectContentClass, "w-[240px]")}
+        >
+          {options.map((option) => {
+            const active = option.value === value;
+            return (
+              <DropdownMenuItem
+                key={option.value || "empty"}
+                className={cn(dashboardSelectItemClass, "justify-between gap-3")}
+                onClick={() => onChange(option.value)}
+              >
+                <span className="truncate">{option.label}</span>
+                {active ? (
+                  <Check className="size-3.5 text-[#303030]" />
+                ) : (
+                  <span className="size-3.5" />
+                )}
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
@@ -867,6 +1472,8 @@ function SectionSettingsPanel({
   onMoveDown,
   onRemove,
   canRemove = true,
+  syncHeroImageDraft = false,
+  onHeroImageDraft,
 }: {
   section: ClientStoreSection;
   collections: ClientStoreCollection[];
@@ -883,6 +1490,8 @@ function SectionSettingsPanel({
   onMoveDown: () => void;
   onRemove: () => void;
   canRemove?: boolean;
+  syncHeroImageDraft?: boolean;
+  onHeroImageDraft?: (url: string) => void;
 }) {
   const [heroLogoEditorOpen, setHeroLogoEditorOpen] = useState(false);
   const settings = section.settings;
@@ -903,6 +1512,13 @@ function SectionSettingsPanel({
     })
   );
 
+  const setSectionImage = (url: string) => {
+    onPatchSettings({ imageUrl: url });
+    if (section.type === "hero" && syncHeroImageDraft) {
+      onHeroImageDraft?.(url);
+    }
+  };
+
   const handleHeroContentDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
@@ -917,7 +1533,7 @@ function SectionSettingsPanel({
   };
 
   return (
-    <div className="flex h-full max-h-[70vh] flex-col lg:max-h-none">
+    <div className="flex h-full min-h-0 flex-col">
       <div className="border-b border-[#ebebeb] px-4 py-3">
         <p className="text-[13px] font-semibold text-[#121a2e]">
           {sectionTypeLabel(section.type)}
@@ -1075,15 +1691,18 @@ function SectionSettingsPanel({
                   <Button
                     type="button"
                     variant="ghost"
-                    className="h-9 px-2.5 text-[#8a8a8a] hover:text-red-700"
-                    onClick={() =>
+                    className="h-9 px-2.5 text-[12px] text-[#8a8a8a] hover:text-red-700"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
                       onPatchSettings({
                         heroLogoUrl: "",
                         heroLogoOriginalUrl: "",
-                      })
-                    }
+                      });
+                    }}
                   >
                     <Trash2 className="size-3.5" />
+                    Remove
                   </Button>
                 </>
               ) : null}
@@ -1133,37 +1752,18 @@ function SectionSettingsPanel({
               value={settings.textColor}
               onChange={(textColor) => onPatchSettings({ textColor })}
             />
-            <div>
-              <Label className="text-[12px]">Product media background</Label>
-              <div className="mt-1.5 flex gap-1">
-                {(
-                  [
-                    ["auto", "Match image"],
-                    ["custom", "Custom"],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() =>
-                      onPatchSettings({ cardBackgroundMode: mode })
-                    }
-                    className={cn(
-                      "h-8 flex-1 rounded-md border text-[12px] font-medium",
-                      (settings.cardBackgroundMode || "auto") === mode
-                        ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                        : "border-[#e3e3e3] text-[#616161]"
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-[#8a8a8a]">
-                Match image samples the mockup corners so white studio shots
-                don’t sit on a gray box.
-              </p>
-            </div>
+            <SegmentedChoices
+              label="Product media background"
+              hint="Match image samples the mockup corners so white studio shots don’t sit on a gray box."
+              value={settings.cardBackgroundMode || "auto"}
+              options={[
+                { value: "auto", label: "Match image" },
+                { value: "custom", label: "Custom" },
+              ]}
+              onChange={(cardBackgroundMode) =>
+                onPatchSettings({ cardBackgroundMode })
+              }
+            />
             {(settings.cardBackgroundMode || "auto") === "custom" ? (
               <ColorField
                 label="Media color"
@@ -1173,33 +1773,18 @@ function SectionSettingsPanel({
                 }
               />
             ) : null}
-            <div>
-              <Label className="text-[12px]">Product media shadow</Label>
-              <div className="mt-1.5 grid grid-cols-2 gap-1">
-                {(
-                  [
-                    ["none", "None"],
-                    ["soft", "Soft"],
-                    ["medium", "Medium"],
-                    ["strong", "Strong"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => onPatchSettings({ cardShadow: value })}
-                    className={cn(
-                      "h-8 rounded-md border text-[12px] font-medium",
-                      (settings.cardShadow || "soft") === value
-                        ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                        : "border-[#e3e3e3] text-[#616161]"
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <SegmentedChoices
+              label="Product media shadow"
+              value={settings.cardShadow || "soft"}
+              columns={4}
+              options={[
+                { value: "none", label: "None" },
+                { value: "soft", label: "Soft" },
+                { value: "medium", label: "Medium" },
+                { value: "strong", label: "Strong" },
+              ]}
+              onChange={(cardShadow) => onPatchSettings({ cardShadow })}
+            />
             <p className="rounded-lg border border-[#ebebeb] bg-[#fafafa] px-3 py-2 text-[11px] leading-relaxed text-[#8a8a8a]">
               This block shows the live product gallery, price, and size/color
               pickers. Add rich text or banners above/below it on the Product
@@ -1281,85 +1866,77 @@ function SectionSettingsPanel({
                 className="mt-1.5 h-9 border-[#e3e3e3] text-[13px]"
               />
             </div>
-            <div>
-              <Label className="text-[12px]">Button link</Label>
-              <select
-                value={buttonLinkType}
-                onChange={(e) => {
-                  const nextType = e.target
-                    .value as NonNullable<
-                    ClientStoreSection["settings"]["buttonLinkType"]
-                  >;
-                  const patch: Partial<ClientStoreSection["settings"]> = {
-                    buttonLinkType: nextType,
-                  };
-                  if (nextType === "collection") {
-                    patch.buttonLinkTargetId =
-                      settings.buttonLinkTargetId ||
-                      collections.find((row) => row.enabled)?.id ||
-                      "";
-                  } else if (nextType === "page") {
-                    patch.buttonLinkTargetId =
-                      settings.buttonLinkTargetId ||
-                      linkablePages[0]?.id ||
-                      "";
-                  } else {
-                    patch.buttonLinkTargetId = "";
-                  }
-                  if (nextType !== "url") {
-                    patch.buttonUrl = "";
-                    patch.buttonOpenInNewTab = false;
-                  }
-                  onPatchSettings(patch);
-                }}
-                className="mt-1.5 h-9 w-full rounded-md border border-[#e3e3e3] bg-white px-3 text-[13px] text-[#303030]"
-              >
-                <option value="products">All products (home)</option>
-                <option value="collection">Collection</option>
-                <option value="page">Page</option>
-                <option value="url">External URL</option>
-                <option value="none">No link</option>
-              </select>
-            </div>
+            <EditorSelect
+              label="Button link"
+              value={buttonLinkType}
+              placeholder="Choose a link"
+              options={[
+                { value: "products", label: "All products (home)" },
+                { value: "collection", label: "Collection" },
+                { value: "page", label: "Page" },
+                { value: "url", label: "External URL" },
+                { value: "none", label: "No link" },
+              ]}
+              onChange={(next) => {
+                const nextType = next as NonNullable<
+                  ClientStoreSection["settings"]["buttonLinkType"]
+                >;
+                const patch: Partial<ClientStoreSection["settings"]> = {
+                  buttonLinkType: nextType,
+                };
+                if (nextType === "collection") {
+                  patch.buttonLinkTargetId =
+                    settings.buttonLinkTargetId ||
+                    collections.find((row) => row.enabled)?.id ||
+                    "";
+                } else if (nextType === "page") {
+                  patch.buttonLinkTargetId =
+                    settings.buttonLinkTargetId || linkablePages[0]?.id || "";
+                } else {
+                  patch.buttonLinkTargetId = "";
+                }
+                if (nextType !== "url") {
+                  patch.buttonUrl = "";
+                  patch.buttonOpenInNewTab = false;
+                }
+                onPatchSettings(patch);
+              }}
+            />
             {buttonLinkType === "collection" ? (
-              <div>
-                <Label className="text-[12px]">Collection</Label>
-                <select
-                  value={settings.buttonLinkTargetId || ""}
-                  onChange={(e) =>
-                    onPatchSettings({ buttonLinkTargetId: e.target.value })
-                  }
-                  className="mt-1.5 h-9 w-full rounded-md border border-[#e3e3e3] bg-white px-3 text-[13px] text-[#303030]"
-                >
-                  <option value="">Select collection…</option>
-                  {collections
+              <EditorSelect
+                label="Collection"
+                value={settings.buttonLinkTargetId || ""}
+                placeholder="Select collection"
+                options={[
+                  { value: "", label: "Select collection" },
+                  ...collections
                     .filter((row) => row.enabled)
-                    .map((collection) => (
-                      <option key={collection.id} value={collection.id}>
-                        {collection.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
+                    .map((collection) => ({
+                      value: collection.id,
+                      label: collection.name,
+                    })),
+                ]}
+                onChange={(buttonLinkTargetId) =>
+                  onPatchSettings({ buttonLinkTargetId })
+                }
+              />
             ) : null}
             {buttonLinkType === "page" ? (
-              <div>
-                <Label className="text-[12px]">Page</Label>
-                <select
-                  value={settings.buttonLinkTargetId || ""}
-                  onChange={(e) =>
-                    onPatchSettings({ buttonLinkTargetId: e.target.value })
-                  }
-                  className="mt-1.5 h-9 w-full rounded-md border border-[#e3e3e3] bg-white px-3 text-[13px] text-[#303030]"
-                >
-                  <option value="">Select page…</option>
-                  {linkablePages.map((page) => (
-                    <option key={page.id} value={page.id}>
-                      {page.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <EditorSelect
+                label="Page"
+                value={settings.buttonLinkTargetId || ""}
+                placeholder="Select page"
+                options={[
+                  { value: "", label: "Select page" },
+                  ...linkablePages.map((page) => ({
+                    value: page.id,
+                    label: page.title,
+                  })),
+                ]}
+                onChange={(buttonLinkTargetId) =>
+                  onPatchSettings({ buttonLinkTargetId })
+                }
+              />
             ) : null}
             {buttonLinkType === "url" ? (
               <>
@@ -1374,19 +1951,25 @@ function SectionSettingsPanel({
                     className="mt-1.5 h-9 border-[#e3e3e3] text-[13px]"
                   />
                 </div>
-                <label className="flex items-center gap-2 text-[12px] text-[#616161]">
-                  <input
-                    type="checkbox"
-                    checked={settings.buttonOpenInNewTab === true}
-                    onChange={(e) =>
-                      onPatchSettings({
-                        buttonOpenInNewTab: e.target.checked,
-                      })
-                    }
-                    className="size-3.5 rounded border-[#c9cccf]"
-                  />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPatchSettings({
+                      buttonOpenInNewTab: settings.buttonOpenInNewTab !== true,
+                    })
+                  }
+                  className={cn(
+                    "flex h-9 w-full items-center justify-between rounded-lg border px-2.5 text-[13px]",
+                    settings.buttonOpenInNewTab
+                      ? "border-[#303030] bg-[#f6f6f7] text-[#303030]"
+                      : "border-[#e3e3e3] text-[#616161] hover:bg-[#fafafa]"
+                  )}
+                >
                   Open in new tab
-                </label>
+                  <span className="text-[12px] font-medium">
+                    {settings.buttonOpenInNewTab ? "On" : "Off"}
+                  </span>
+                </button>
               </>
             ) : null}
           </>
@@ -1434,7 +2017,7 @@ function SectionSettingsPanel({
                     void onUploadImage(
                       `${section.id}-image`,
                       e.target.files?.[0] || null,
-                      (url) => onPatchSettings({ imageUrl: url })
+                      (url) => setSectionImage(url)
                     );
                     e.target.value = "";
                   }}
@@ -1444,46 +2027,34 @@ function SectionSettingsPanel({
                 <Button
                   type="button"
                   variant="ghost"
-                  className="h-9 px-2.5 text-[#8a8a8a] hover:text-red-700"
-                  onClick={() => onPatchSettings({ imageUrl: "" })}
+                  className="h-9 px-2.5 text-[12px] text-[#8a8a8a] hover:text-red-700"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSectionImage("");
+                  }}
                 >
                   <Trash2 className="size-3.5" />
+                  Remove
                 </Button>
               ) : null}
             </div>
             {section.type === "hero" ? (
               <>
-                <p className="mt-2 text-[11px] leading-relaxed text-[#8a8a8a]">
-                  Best results: upload a wide 12:5 image, at least 2400 × 1000
-                  px. Keep faces, logos, and important details near the focal
-                  point below.
+                <p className="mt-2 text-[12px] leading-relaxed text-[#8a8a8a]">
+                  Best results: a wide image, at least 2400 × 1000 px. Keep
+                  faces and logos near the focal point.
                 </p>
-                <div className="mt-3">
-                  <Label className="text-[12px]">Image fit</Label>
-                  <div className="mt-1.5 grid grid-cols-2 gap-1">
-                    {(
-                      [
-                        ["cover", "Fill & crop"],
-                        ["contain", "Show whole image"],
-                      ] as const
-                    ).map(([fit, label]) => (
-                      <button
-                        key={fit}
-                        type="button"
-                        onClick={() => onPatchSettings({ imageFit: fit })}
-                        className={cn(
-                          "h-8 rounded-md border text-[12px] font-medium",
-                          (settings.imageFit || "cover") === fit
-                            ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                            : "border-[#e3e3e3] text-[#616161]"
-                        )}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="mt-3">
+                <SegmentedChoices
+                  label="Image fit"
+                  value={settings.imageFit || "cover"}
+                  options={[
+                    { value: "cover", label: "Fill & crop" },
+                    { value: "contain", label: "Show whole image" },
+                  ]}
+                  onChange={(imageFit) => onPatchSettings({ imageFit })}
+                />
+                <div>
                   <Label className="text-[12px]">Image focal point</Label>
                   <div className="mt-1.5 grid grid-cols-3 gap-1">
                     {HERO_IMAGE_POSITIONS.map((position) => (
@@ -1499,18 +2070,37 @@ function SectionSettingsPanel({
                           "h-8 rounded-md border text-[11px] font-medium",
                           (settings.imagePosition || "center center") ===
                             position.value
-                            ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                            : "border-[#e3e3e3] text-[#616161]"
+                            ? "border-[#303030] bg-[#f6f6f7] text-[#303030]"
+                            : "border-[#e3e3e3] text-[#616161] hover:bg-[#fafafa]"
                         )}
                       >
                         {position.label}
                       </button>
                     ))}
                   </div>
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-[#8a8a8a]">
-                    Use this to keep the important part visible when Fill & crop
-                    is selected.
+                  <p className="mt-1.5 text-[12px] leading-relaxed text-[#8a8a8a]">
+                    Keeps the important part visible when Fill & crop is on.
                   </p>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[12px]">Image overlay</Label>
+                    <span className="text-[12px] tabular-nums text-[#8a8a8a]">
+                      {settings.overlayOpacity ?? 40}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={80}
+                    value={settings.overlayOpacity ?? 40}
+                    onChange={(event) =>
+                      onPatchSettings({
+                        overlayOpacity: Number(event.target.value),
+                      })
+                    }
+                    className="mt-2 w-full accent-[#303030]"
+                  />
                 </div>
               </>
             ) : null}
@@ -1518,141 +2108,96 @@ function SectionSettingsPanel({
         )}
 
         {(section.type === "featured_collection" ||
-          section.type === "product_grid") && (
+          section.type === "product_grid" ||
+          section.type === "collection_list") && (
           <>
             {section.type === "featured_collection" ? (
-              <div>
-                <Label className="text-[12px]">Collection</Label>
-                <select
-                  value={settings.collectionId || ""}
-                  onChange={(e) =>
-                    onPatchSettings({
-                      collectionId: e.target.value || undefined,
-                      productSource: "collection",
-                    })
-                  }
-                  className="mt-1.5 h-9 w-full rounded-lg border border-[#e3e3e3] bg-white px-2 text-[13px]"
-                >
-                  <option value="">Select collection…</option>
-                  {collections.map((collection) => (
-                    <option key={collection.id} value={collection.id}>
-                      {collection.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : null}
-            <div>
-              <Label className="text-[12px]">Columns</Label>
-              <div className="mt-1.5 flex gap-1">
-                {([2, 3, 4] as const).map((count) => (
-                  <button
-                    key={count}
-                    type="button"
-                    onClick={() => onPatchSettings({ columns: count })}
-                    className={cn(
-                      "h-8 flex-1 rounded-md border text-[12px] font-medium",
-                      settings.columns === count
-                        ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                        : "border-[#e3e3e3] text-[#616161]"
-                    )}
-                  >
-                    {count}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <Label className="text-[12px]">Product card background</Label>
-              <div className="mt-1.5 flex gap-1">
-                {(
-                  [
-                    ["auto", "Match image"],
-                    ["custom", "Custom"],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() =>
-                      onPatchSettings({ cardBackgroundMode: mode })
-                    }
-                    className={cn(
-                      "h-8 flex-1 rounded-md border text-[12px] font-medium",
-                      (settings.cardBackgroundMode || "auto") === mode
-                        ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                        : "border-[#e3e3e3] text-[#616161]"
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-[#8a8a8a]">
-                Match image samples the mockup corners so white studio shots
-                don’t sit on a gray box.
-              </p>
-            </div>
-            {(settings.cardBackgroundMode || "auto") === "custom" ? (
-              <ColorField
-                label="Card color"
-                value={settings.cardBackgroundColor || "#ffffff"}
-                onChange={(cardBackgroundColor) =>
-                  onPatchSettings({ cardBackgroundColor })
+              <EditorSelect
+                label="Collection"
+                value={settings.collectionId || ""}
+                placeholder="Select collection"
+                options={[
+                  { value: "", label: "Select collection" },
+                  ...collections.map((collection) => ({
+                    value: collection.id,
+                    label: collection.name,
+                  })),
+                ]}
+                onChange={(collectionId) =>
+                  onPatchSettings({
+                    collectionId: collectionId || undefined,
+                    productSource: "collection",
+                  })
                 }
               />
             ) : null}
-            <div>
-              <Label className="text-[12px]">Product card shadow</Label>
-              <div className="mt-1.5 grid grid-cols-2 gap-1">
-                {(
-                  [
-                    ["none", "None"],
-                    ["soft", "Soft"],
-                    ["medium", "Medium"],
-                    ["strong", "Strong"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => onPatchSettings({ cardShadow: value })}
-                    className={cn(
-                      "h-8 rounded-md border text-[12px] font-medium",
-                      (settings.cardShadow || "soft") === value
-                        ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                        : "border-[#e3e3e3] text-[#616161]"
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <SegmentedChoices
+              label="Columns"
+              value={String(settings.columns || 4) as "2" | "3" | "4"}
+              columns={3}
+              options={[
+                { value: "2", label: "2" },
+                { value: "3", label: "3" },
+                { value: "4", label: "4" },
+              ]}
+              onChange={(count) =>
+                onPatchSettings({
+                  columns: Number(count) as 2 | 3 | 4,
+                })
+              }
+            />
+            {section.type !== "collection_list" ? (
+              <>
+                <SegmentedChoices
+                  label="Product card background"
+                  hint="Match image samples the mockup corners so white studio shots don’t sit on a gray box."
+                  value={settings.cardBackgroundMode || "auto"}
+                  options={[
+                    { value: "auto", label: "Match image" },
+                    { value: "custom", label: "Custom" },
+                  ]}
+                  onChange={(cardBackgroundMode) =>
+                    onPatchSettings({ cardBackgroundMode })
+                  }
+                />
+                {(settings.cardBackgroundMode || "auto") === "custom" ? (
+                  <ColorField
+                    label="Card color"
+                    value={settings.cardBackgroundColor || "#ffffff"}
+                    onChange={(cardBackgroundColor) =>
+                      onPatchSettings({ cardBackgroundColor })
+                    }
+                  />
+                ) : null}
+                <SegmentedChoices
+                  label="Product card shadow"
+                  value={settings.cardShadow || "soft"}
+                  columns={4}
+                  options={[
+                    { value: "none", label: "None" },
+                    { value: "soft", label: "Soft" },
+                    { value: "medium", label: "Medium" },
+                    { value: "strong", label: "Strong" },
+                  ]}
+                  onChange={(cardShadow) => onPatchSettings({ cardShadow })}
+                />
+              </>
+            ) : null}
           </>
         )}
 
         {(section.type === "hero" || section.type === "rich_text") && (
-          <div>
-            <Label className="text-[12px]">Text align</Label>
-            <div className="mt-1.5 flex gap-1">
-              {(["left", "center", "right"] as const).map((align) => (
-                <button
-                  key={align}
-                  type="button"
-                  onClick={() => onPatchSettings({ textAlign: align })}
-                  className={cn(
-                    "h-8 flex-1 rounded-md border text-[12px] font-medium capitalize",
-                    settings.textAlign === align
-                      ? "border-brand-primary bg-brand-primary/8 text-[#121a2e]"
-                      : "border-[#e3e3e3] text-[#616161]"
-                  )}
-                >
-                  {align}
-                </button>
-              ))}
-            </div>
-          </div>
+          <SegmentedChoices
+            label="Text align"
+            value={settings.textAlign || "left"}
+            columns={3}
+            options={[
+              { value: "left", label: "Left" },
+              { value: "center", label: "Center" },
+              { value: "right", label: "Right" },
+            ]}
+            onChange={(textAlign) => onPatchSettings({ textAlign })}
+          />
         )}
 
         {section.type !== "product_detail" ? (

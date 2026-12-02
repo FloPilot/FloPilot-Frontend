@@ -1,0 +1,454 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowRight,
+  DollarSign,
+  Layers,
+  LayoutTemplate,
+  ListOrdered,
+  Loader2,
+  Package,
+  ShoppingBag,
+  Users,
+} from "lucide-react";
+import { format, parseISO } from "date-fns";
+import { getClientStoreAnalytics } from "@/lib/api";
+import {
+  clientStoreModeLabel,
+  clientStoreOrderLabel,
+  clientStoreStatusLabel,
+  isClientStoreReviewMode,
+  isClientStoreShowMode,
+  type ClientStore,
+  type ClientStoreSubmission,
+} from "@/lib/client-stores";
+import type { ClientStoreTheme } from "@/lib/client-store-theme";
+import {
+  dashboardCardClass,
+  dashboardControlClass,
+  dashboardPrimaryButtonClass,
+} from "@/lib/dashboard-styles";
+import { formatCurrency } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+
+function InsightCard({
+  label,
+  value,
+  hint,
+  icon: Icon,
+  onClick,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  icon: typeof Package;
+  onClick?: () => void;
+}) {
+  const Comp = onClick ? "button" : "div";
+  return (
+    <Comp
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      className={cn(
+        dashboardCardClass,
+        "p-4 text-left transition-colors",
+        onClick && "hover:border-[#c9cccf] hover:bg-white"
+      )}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[12px] font-medium text-[#8a8a8a]">{label}</p>
+          <p className="mt-1.5 text-[22px] font-semibold tabular-nums tracking-tight text-[#303030]">
+            {value}
+          </p>
+          {hint ? (
+            <p className="mt-1 text-[11px] text-[#8a8a8a]">{hint}</p>
+          ) : null}
+        </div>
+        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#f4f4f5] text-[#616161]">
+          <Icon className="size-4" />
+        </div>
+      </div>
+    </Comp>
+  );
+}
+
+function shortOrderLabel(
+  submission: ClientStoreSubmission,
+  store?: ClientStore | null
+) {
+  return clientStoreOrderLabel(submission, store);
+}
+
+function formatWhen(value?: string) {
+  if (!value) return "—";
+  try {
+    return format(parseISO(value), "MMM d · h:mm a");
+  } catch {
+    return value;
+  }
+}
+
+export function StoreOverviewDashboard({
+  store,
+  theme,
+  submissions,
+  getIdToken,
+  onOpenTab,
+  onEditTheme,
+}: {
+  store: ClientStore;
+  theme: ClientStoreTheme;
+  submissions: ClientStoreSubmission[];
+  getIdToken: () => Promise<string | null>;
+  onOpenTab: (
+    tab:
+      | "products"
+      | "collections"
+      | "orders"
+      | "themes"
+      | "analytics"
+      | "settings"
+      | "share"
+  ) => void;
+  onEditTheme: () => void;
+}) {
+  const reviewMode = isClientStoreReviewMode(store);
+  const showMode = isClientStoreShowMode(store);
+  const products = useMemo(
+    () => (store.products || []).filter((p) => p.enabled),
+    [store.products]
+  );
+  const collections = theme.collections || [];
+
+  const income = useMemo(() => {
+    return submissions
+      .filter(
+        (row) =>
+          row.payment?.status === "paid" ||
+          row.status === "converted" ||
+          Boolean(row.orderId)
+      )
+      .reduce((sum, row) => sum + (row.subtotal || 0), 0);
+  }, [submissions]);
+
+  const awaitingPayment = useMemo(
+    () =>
+      submissions.filter((row) => row.status === "awaiting_payment").length,
+    [submissions]
+  );
+
+  const openOrders = useMemo(
+    () =>
+      submissions.filter(
+        (row) =>
+          !row.orderId &&
+          row.status !== "cancelled" &&
+          row.status !== "converted"
+      ).length,
+    [submissions]
+  );
+
+  const recent = useMemo(
+    () =>
+      submissions
+        .slice()
+        .sort((a, b) =>
+          String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
+        )
+        .slice(0, 6),
+    [submissions]
+  );
+
+  const [visitors, setVisitors] = useState<number | null>(null);
+  const [pageViews, setPageViews] = useState<number | null>(null);
+  const [trafficLoading, setTrafficLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setTrafficLoading(true);
+    void (async () => {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const result = await getClientStoreAnalytics(token, store.id, 30);
+        if (!active) return;
+        setVisitors(result.analytics.totals.visitors);
+        setPageViews(result.analytics.totals.pageViews);
+      } catch {
+        if (active) {
+          setVisitors(null);
+          setPageViews(null);
+        }
+      } finally {
+        if (active) setTrafficLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [getIdToken, store.id]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h2 className="text-[22px] font-semibold tracking-tight text-[#303030]">
+            Overview
+          </h2>
+          <p className="mt-1 text-[13px] text-[#8a8a8a]">
+            Snapshot of {store.name}
+            {store.company || store.customerName
+              ? ` · ${store.company || store.customerName}`
+              : ""}
+            {" · "}
+            {clientStoreModeLabel(store.mode)} store
+            {" · "}
+            {clientStoreStatusLabel(store.status)}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            className={dashboardControlClass}
+            onClick={() => onOpenTab("settings")}
+          >
+            Store settings
+          </Button>
+          <Button
+            type="button"
+            className={dashboardPrimaryButtonClass}
+            onClick={onEditTheme}
+          >
+            <LayoutTemplate className="size-3.5" />
+            Edit theme
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <InsightCard
+          label="Products"
+          value={String(products.length)}
+          hint={`${(store.products || []).length} total in catalog`}
+          icon={Package}
+          onClick={() => onOpenTab("products")}
+        />
+        <InsightCard
+          label="Collections"
+          value={String(collections.length)}
+          hint={`${collections.filter((c) => c.enabled !== false).length} enabled`}
+          icon={Layers}
+          onClick={() => onOpenTab("collections")}
+        />
+        {!showMode ? (
+          <InsightCard
+            label={reviewMode ? "Responses" : "Store orders"}
+            value={String(submissions.length)}
+            hint={
+              reviewMode
+                ? `${openOrders} still open`
+                : `${openOrders} open · ${awaitingPayment} awaiting payment`
+            }
+            icon={ListOrdered}
+            onClick={() => onOpenTab("orders")}
+          />
+        ) : (
+          <InsightCard
+            label="Store status"
+            value={clientStoreStatusLabel(store.status)}
+            hint={clientStoreModeLabel(store.mode)}
+            icon={ShoppingBag}
+            onClick={() => onOpenTab("settings")}
+          />
+        )}
+        <InsightCard
+          label={reviewMode || showMode ? "Visitors (30d)" : "Income"}
+          value={
+            reviewMode || showMode
+              ? trafficLoading
+                ? "…"
+                : String(visitors ?? 0)
+              : formatCurrency(income)
+          }
+          hint={
+            reviewMode || showMode
+              ? trafficLoading
+                ? "Loading traffic…"
+                : `${pageViews ?? 0} page views`
+              : "Paid + converted storefront orders"
+          }
+          icon={reviewMode || showMode ? Users : DollarSign}
+          onClick={() =>
+            onOpenTab(reviewMode || showMode ? "analytics" : "orders")
+          }
+        />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[1.4fr_0.9fr]">
+        <div className={cn(dashboardCardClass, "overflow-hidden")}>
+          <div className="flex items-center justify-between gap-3 border-b border-[#ebebeb] px-4 py-3 sm:px-5">
+            <div>
+              <p className="text-[14px] font-semibold text-[#303030]">
+                {reviewMode ? "Recent responses" : "Recent store orders"}
+              </p>
+              <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
+                From this client store only — not the customer’s sales orders.
+              </p>
+            </div>
+            {!showMode ? (
+              <button
+                type="button"
+                onClick={() => onOpenTab("orders")}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-brand-primary hover:underline"
+              >
+                View all
+                <ArrowRight className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          {showMode ? (
+            <div className="px-5 py-12 text-center text-[13px] text-[#8a8a8a]">
+              Promo stores don’t collect orders. Traffic and catalog insights
+              still appear above.
+            </div>
+          ) : recent.length === 0 ? (
+            <div className="px-5 py-12 text-center">
+              <p className="text-[14px] font-semibold text-[#303030]">
+                {reviewMode ? "No responses yet" : "No storefront orders yet"}
+              </p>
+              <p className="mt-1 text-[13px] text-[#8a8a8a]">
+                Share the store link to start collecting activity.
+              </p>
+              <Button
+                type="button"
+                className={cn(dashboardControlClass, "mt-4")}
+                onClick={() => onOpenTab("share")}
+              >
+                Open share
+              </Button>
+            </div>
+          ) : (
+            <ul className="divide-y divide-[#ebebeb]">
+              {recent.map((row) => (
+                <li
+                  key={row.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-[13px] font-medium text-[#303030]">
+                      <span className="text-[#2c6ecb]">
+                        {shortOrderLabel(row, store)}
+                      </span>
+                      {" · "}
+                      {row.shopper?.name || "No customer"}
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
+                      {formatWhen(row.createdAt)}
+                      {" · "}
+                      {row.status}
+                    </p>
+                  </div>
+                  <p className="shrink-0 text-[13px] font-semibold tabular-nums text-[#303030]">
+                    {reviewMode || row.kind === "review"
+                      ? `${row.includedCount ?? 0} incl.`
+                      : formatCurrency(row.subtotal || 0)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="space-y-4">
+          <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+            <p className="text-[14px] font-semibold text-[#303030]">
+              Traffic (30 days)
+            </p>
+            {trafficLoading ? (
+              <div className="mt-6 flex justify-center">
+                <Loader2 className="size-5 animate-spin text-[#8a8a8a]" />
+              </div>
+            ) : (
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3 py-3">
+                  <p className="text-[11px] font-medium text-[#8a8a8a]">
+                    Visitors
+                  </p>
+                  <p className="mt-1 text-[20px] font-semibold tabular-nums text-[#303030]">
+                    {(visitors ?? 0).toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3 py-3">
+                  <p className="text-[11px] font-medium text-[#8a8a8a]">
+                    Page views
+                  </p>
+                  <p className="mt-1 text-[20px] font-semibold tabular-nums text-[#303030]">
+                    {(pageViews ?? 0).toLocaleString()}
+                  </p>
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenTab("analytics")}
+              className="mt-4 inline-flex items-center gap-1 text-[12px] font-medium text-brand-primary hover:underline"
+            >
+              Open analytics
+              <ArrowRight className="size-3.5" />
+            </button>
+          </div>
+
+          <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+            <p className="text-[14px] font-semibold text-[#303030]">
+              Quick actions
+            </p>
+            <div className="mt-3 space-y-2">
+              {(
+                [
+                  ["products", "Manage products", Package],
+                  ["collections", "Manage collections", Layers],
+                  ...(!showMode
+                    ? [["orders", reviewMode ? "View reviews" : "View orders", ListOrdered] as const]
+                    : []),
+                  ["themes", "Online Store themes", LayoutTemplate],
+                  ["settings", "Store configuration", ShoppingBag],
+                ] as const
+              ).map(([tab, label, Icon]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => onOpenTab(tab)}
+                  className="flex w-full items-center justify-between rounded-lg border border-[#ebebeb] bg-white px-3 py-2.5 text-left text-[13px] font-medium text-[#303030] transition-colors hover:border-[#c9cccf] hover:bg-[#fafafa]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Icon className="size-4 text-[#8a8a8a]" />
+                    {label}
+                  </span>
+                  <ArrowRight className="size-3.5 text-[#8a8a8a]" />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {store.status !== "published" ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[12px] text-amber-950">
+              This store is {clientStoreStatusLabel(store.status).toLowerCase()}.
+              Publish from Settings when you’re ready for shoppers.
+              <button
+                type="button"
+                onClick={() => onOpenTab("settings")}
+                className="mt-1 block font-semibold text-amber-950 underline"
+              >
+                Open store settings
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}

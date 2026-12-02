@@ -252,6 +252,7 @@ export function StoreSectionRenderer({
           <button
             key="button"
             type="button"
+            data-store-button=""
             className={buttonClass}
             style={buttonStyle}
             onClick={() =>
@@ -261,7 +262,12 @@ export function StoreSectionRenderer({
             {settings.buttonLabel}
           </button>
         ) : (
-          <span key="button" className={buttonClass} style={buttonStyle}>
+          <span
+            key="button"
+            data-store-button=""
+            className={buttonClass}
+            style={buttonStyle}
+          >
             {settings.buttonLabel}
           </span>
         )
@@ -295,7 +301,7 @@ export function StoreSectionRenderer({
         ) : null}
         <div
           className={cn(
-            "relative mx-auto flex max-w-[1200px] flex-col gap-3 px-4 sm:px-6",
+            "relative mx-auto flex max-w-[var(--store-content-max,1200px)] flex-col gap-3 px-4 sm:px-6",
             compact ? "py-8" : "py-12 sm:py-16",
             align
           )}
@@ -391,7 +397,7 @@ export function StoreSectionRenderer({
       <section style={{ background: bg, color }}>
         <div
           className={cn(
-            "mx-auto max-w-[1200px] px-4 sm:px-6",
+            "mx-auto max-w-[var(--store-content-max,1200px)] px-4 sm:px-6",
             compact ? "py-8" : "py-10 sm:py-12"
           )}
         >
@@ -413,8 +419,10 @@ export function StoreSectionRenderer({
                 <button
                   key={collection.id}
                   type="button"
+                  data-store-card=""
                   onClick={() => onSelectCollection?.(collection)}
                   className="overflow-hidden rounded-lg border border-[#e3e3e3] bg-white text-left transition-colors hover:border-[#c9cccf]"
+                  style={{ borderRadius: "var(--store-card-radius, 8px)" }}
                 >
                   <div className="aspect-[4/3] bg-[#f6f6f7]">
                     {collection.imageUrl ? (
@@ -450,7 +458,7 @@ export function StoreSectionRenderer({
     <section style={{ background: bg, color }}>
       <div
         className={cn(
-          "mx-auto max-w-[1200px] px-4 sm:px-6",
+          "mx-auto max-w-[var(--store-content-max,1200px)] px-4 sm:px-6",
           compact ? "py-8" : "py-10 sm:py-12"
         )}
       >

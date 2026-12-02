@@ -44,6 +44,7 @@ export function DesignStudioArtStage({
   selectedLayerId,
   onSelectLayer,
   onChangeTransform,
+  className,
 }: {
   blankImageUrl?: string;
   blankColorHex?: string;
@@ -56,6 +57,8 @@ export function DesignStudioArtStage({
     layerId: string,
     partial: Partial<StageTransform>
   ) => void;
+  /** Overrides the default max stage width (e.g. larger mockup builder). */
+  className?: string;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragMode | null>(null);
@@ -207,7 +210,7 @@ export function DesignStudioArtStage({
   const boxHeightPct = boxWidthPct * artAspect;
 
   return (
-    <div className="w-full max-w-[420px] shrink-0">
+    <div className={cn("w-full max-w-[420px] shrink-0", className)}>
       <div
         ref={stageRef}
         className={cn(

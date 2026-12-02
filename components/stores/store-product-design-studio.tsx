@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   BookMarked,
   Check,
@@ -63,7 +70,9 @@ import {
   defaultColorStageTransform,
   defaultTransform,
   garmentBlankViewLabel,
+  isApproxDefaultTransform,
   transformFromPreset,
+  transformsApproxEqual,
   type GarmentBlankView,
 } from "@/lib/order-design-mockup";
 import { getDesignPlacementPresets } from "@/lib/shop-settings";
@@ -163,22 +172,41 @@ function designWithLayers(
   };
 }
 
-export function StoreProductDesignStudio({
-  variants,
-  design: designProp,
-  productName,
-  onVariantsChange,
-  onDesignChange,
-  onError,
-}: {
-  variants: ClientStoreColorVariant[];
-  design?: ClientStoreProductDesign;
-  /** Used as the Design Studio library name when creating a new file. */
-  productName?: string;
-  onVariantsChange: (next: ClientStoreColorVariant[]) => void;
-  onDesignChange: (next: ClientStoreProductDesign) => void;
-  onError: (message: string | null) => void;
-}) {
+export type StoreProductDesignStudioHandle = {
+  /** Prompt (if multi-color) then save/apply and close via onComplete. */
+  saveAndApply: () => void;
+  canSave: boolean;
+  busy: boolean;
+};
+
+export const StoreProductDesignStudio = forwardRef<
+  StoreProductDesignStudioHandle,
+  {
+    variants: ClientStoreColorVariant[];
+    design?: ClientStoreProductDesign;
+    /** Used as the Design Studio library name when creating a new file. */
+    productName?: string;
+    onVariantsChange: (next: ClientStoreColorVariant[]) => void;
+    onDesignChange: (next: ClientStoreProductDesign) => void;
+    onError: (message: string | null) => void;
+    /** Called after a successful save/apply so the host can close the modal. */
+    onComplete?: () => void;
+    /** Keeps the dialog header Save button in sync with studio readiness. */
+    onSaveStateChange?: (state: { canSave: boolean; busy: boolean }) => void;
+  }
+>(function StoreProductDesignStudio(
+  {
+    variants,
+    design: designProp,
+    productName,
+    onVariantsChange,
+    onDesignChange,
+    onError,
+    onComplete,
+    onSaveStateChange,
+  },
+  ref
+) {
   const { getIdToken } = useAuth();
   const { settings } = useShopSettings();
   const placements = useMemo(
@@ -212,6 +240,10 @@ export function StoreProductDesignStudio({
   const [editImageOpen, setEditImageOpen] = useState(false);
   const [pickArtworkOpen, setPickArtworkOpen] = useState(false);
   const [detectedPmsNote, setDetectedPmsNote] = useState<string | null>(null);
+  /** When set, show apply-scope confirm before saving/closing. */
+  const [pendingApplyPrompt, setPendingApplyPrompt] = useState<
+    "header" | "save-color" | null
+  >(null);
 
   const artInputRef = useRef<HTMLInputElement>(null);
 
@@ -281,14 +313,23 @@ export function StoreProductDesignStudio({
     commitDesign(designWithLayers(designRef.current, layers, patch));
   };
 
+  const resolvePlacementTransform = (): ClientStoreDesignTransform => {
+    if (isColorStage) return defaultColorStageTransform();
+    if (activePreset) return transformFromPreset(activePreset);
+    return defaultTransform();
+  };
+
   const handleChangeLayerTransform = (
     layerId: string,
     partial: Partial<ClientStoreDesignTransform>
   ) => {
-    const layer = artLayers.find((row) => row.id === layerId);
+    // Always read from designRef so rapid drag / preset changes don't apply
+    // against a stale artLayers closure and lose the latest x/y.
+    const layers = normalizeArtLayers(designRef.current);
+    const layer = layers.find((row) => row.id === layerId);
     if (!layer) return;
     patchLayers(
-      updateLayerTransform(artLayers, layerId, {
+      updateLayerTransform(layers, layerId, {
         ...layer.transform,
         ...partial,
       })
@@ -307,13 +348,21 @@ export function StoreProductDesignStudio({
       onError("Could not read that artwork.");
       return;
     }
+    // Honor the Placement dropdown currently shown (e.g. Front left chest)
+    // instead of silently dropping art in the center.
+    const placementTransform = resolvePlacementTransform();
     const layer = createArtLayer(
       dataUrl.previewUrl,
-      isColorStage ? defaultColorStageTransform() : defaultTransform(),
+      placementTransform,
       file.name.replace(/\.[^.]+$/, "") || "Artwork"
     );
-    const next = [...artLayers, layer];
-    patchLayers(next);
+    const currentLayers = normalizeArtLayers(designRef.current);
+    const next = [...currentLayers, layer];
+    const presetPatch =
+      !isColorStage && activePreset && !designRef.current.placementPresetId
+        ? { placementPresetId: activePreset.id }
+        : {};
+    patchLayers(next, presetPatch);
     setSelectedLayerId(layer.id);
     setEditImageOpen(true);
     setMessage(null);
@@ -327,12 +376,15 @@ export function StoreProductDesignStudio({
       onError("That library item has no artwork to add.");
       return;
     }
+    // Stamp library art onto the active placement (left chest, etc.) so store
+    // mockups don't inherit a previous design's coordinates.
+    const placementTransform = resolvePlacementTransform();
+    const existingCount = normalizeArtLayers(designRef.current).length;
     const added = layers.map((layer, index) => {
       const created = createArtLayer(
         activeLayerUrl(layer) || layer.url,
-        layer.transform ||
-          (isColorStage ? defaultColorStageTransform() : defaultTransform()),
-        layer.label || source.name || `Artwork ${artLayers.length + index + 1}`
+        placementTransform,
+        layer.label || source.name || `Artwork ${existingCount + index + 1}`
       );
       return {
         ...created,
@@ -341,8 +393,12 @@ export function StoreProductDesignStudio({
         backgroundRemoved: layer.backgroundRemoved,
       };
     });
-    const next = [...artLayers, ...added];
-    patchLayers(next);
+    const next = [...normalizeArtLayers(designRef.current), ...added];
+    const presetPatch =
+      !isColorStage && activePreset && !designRef.current.placementPresetId
+        ? { placementPresetId: activePreset.id }
+        : {};
+    patchLayers(next, presetPatch);
     setSelectedLayerId(added[added.length - 1]?.id ?? null);
     setMessage(`Added artwork from “${source.name || "library"}”.`);
     onError(null);
@@ -388,11 +444,38 @@ export function StoreProductDesignStudio({
 
   const applyPreset = (presetId: string) => {
     const preset = placements.find((entry) => entry.id === presetId);
+    if (!preset) return;
     patchDesign({ placementPresetId: presetId });
-    if (preset && !isColorStage && selectedLayer) {
-      handleChangeLayerTransform(selectedLayer.id, transformFromPreset(preset));
+    // Apply to the selected layer, or the top artwork layer if none selected.
+    const targetId =
+      selectedLayer?.id ||
+      normalizeArtLayers(designRef.current).at(-1)?.id ||
+      null;
+    if (!isColorStage && targetId) {
+      handleChangeLayerTransform(targetId, transformFromPreset(preset));
     }
   };
+
+  // Persist the visible default placement so the Select value matches reality.
+  // If artwork is still on the stock centered default, snap it to that placement
+  // so "Front left chest" never labels a centered logo.
+  useEffect(() => {
+    if (design.placementPresetId || !placements[0]?.id) return;
+    const preset = placements[0];
+    const layers = normalizeArtLayers(designRef.current);
+    if (!isColorStage && layers.length > 0) {
+      const presetTransform = transformFromPreset(preset);
+      const snapped = layers.map((layer) =>
+        isApproxDefaultTransform(layer.transform)
+          ? { ...layer, transform: presetTransform }
+          : layer
+      );
+      patchLayers(snapped, { placementPresetId: preset.id });
+      return;
+    }
+    patchDesign({ placementPresetId: preset.id });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only seed once when unset
+  }, [design.placementPresetId, placements, isColorStage]);
 
   const switchStageMode = (mode: "garment" | "color") => {
     if (mode === (design.stageMode || "garment")) return;
@@ -421,17 +504,51 @@ export function StoreProductDesignStudio({
   const composeForVariant = async (
     variant: ClientStoreColorVariant
   ): Promise<string> => {
-    const selected = artLayers.find((layer) => layer.id === selectedLayerId);
+    // Compose from the latest committed design so save never uses a stale
+    // centered transform after the user dragged or picked a placement.
+    const current = designRef.current;
+    let layers = normalizeArtLayers(current);
+    const preset =
+      current.stageMode === "color"
+        ? null
+        : placements.find((entry) => entry.id === current.placementPresetId) ||
+          activePreset ||
+          null;
+    // Safety net: Placement says left chest (etc.) but layer transform is still
+    // the stock center default — honor the preset so the export matches the UI.
+    if (preset) {
+      const presetTransform = transformFromPreset(preset);
+      if (!transformsApproxEqual(presetTransform, defaultTransform())) {
+        let changed = false;
+        layers = layers.map((layer) => {
+          if (!isApproxDefaultTransform(layer.transform)) return layer;
+          changed = true;
+          return { ...layer, transform: presetTransform };
+        });
+        if (changed) {
+          commitDesign(designWithLayers(designRef.current, layers));
+        }
+      }
+    }
+    const selected =
+      layers.find((layer) => layer.id === selectedLayerId) ||
+      layers[layers.length - 1] ||
+      null;
     const transform =
-      selected?.transform || design.transform || defaultTransform();
+      selected?.transform ||
+      current.transform ||
+      (preset ? transformFromPreset(preset) : defaultTransform());
     const composed = await composeDesignMockup({
-      blankImageUrl: isColorStage ? undefined : blankSourceFor(variant, slot),
+      blankImageUrl:
+        current.stageMode === "color"
+          ? undefined
+          : blankSourceFor(variant, slot),
       blankColorHex: resolveVariantHex(variant),
-      stageMode: design.stageMode === "color" ? "color" : "garment",
+      stageMode: current.stageMode === "color" ? "color" : "garment",
       applyColorOverlay: false,
-      artworkUrl: activeLayerUrl(selected) || design.artworkUrl,
+      artworkUrl: activeLayerUrl(selected) || current.artworkUrl,
       transform,
-      artworkLayers: artLayersForCompose(artLayers),
+      artworkLayers: artLayersForCompose(layers),
     });
     return compressStoreMockupDataUrl(composed);
   };
@@ -473,11 +590,16 @@ export function StoreProductDesignStudio({
     return next;
   };
 
-  const handleSaveActive = async () => {
-    if (!activeVariant) return;
+  const finishAndClose = () => {
+    setPendingApplyPrompt(null);
+    onComplete?.();
+  };
+
+  const handleSaveActive = async (options?: { closeAfter?: boolean }) => {
+    if (!activeVariant) return false;
     if (!hasArtwork) {
       onError("Upload artwork before saving.");
-      return;
+      return false;
     }
     setBusy("Saving mockup…");
     onError(null);
@@ -505,17 +627,20 @@ export function StoreProductDesignStudio({
             : "Mockup saved, but Design Studio library update failed."
         );
       }
+      if (options?.closeAfter) finishAndClose();
+      return true;
     } catch {
       onError("Could not save this mockup.");
+      return false;
     } finally {
       setBusy(null);
     }
   };
 
-  const handleApplyAll = async () => {
+  const handleApplyAll = async (options?: { closeAfter?: boolean }) => {
     if (!hasArtwork) {
       onError("Upload artwork before applying.");
-      return;
+      return false;
     }
     setBusy("Applying to all colors…");
     onError(null);
@@ -557,12 +682,47 @@ export function StoreProductDesignStudio({
             : "Colors updated, but Design Studio library update failed."
         );
       }
+      if (options?.closeAfter) finishAndClose();
+      return true;
     } catch {
       onError("Could not apply to all colors.");
+      return false;
     } finally {
       setBusy(null);
     }
   };
+
+  const requestSaveWithScopePrompt = (source: "header" | "save-color") => {
+    if (!hasArtwork) {
+      onError("Upload artwork before saving.");
+      return;
+    }
+    if (enabledVariants.length > 1) {
+      setPendingApplyPrompt(source);
+      return;
+    }
+    void handleSaveActive({ closeAfter: true });
+  };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      saveAndApply: () => requestSaveWithScopePrompt("header"),
+      canSave: hasArtwork && !busy,
+      busy: Boolean(busy),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- handlers close over latest state
+    [hasArtwork, busy, enabledVariants.length, activeVariant?.id, blankView]
+  );
+
+  const onSaveStateChangeRef = useRef(onSaveStateChange);
+  onSaveStateChangeRef.current = onSaveStateChange;
+  useEffect(() => {
+    onSaveStateChangeRef.current?.({
+      canSave: hasArtwork && !busy,
+      busy: Boolean(busy),
+    });
+  }, [hasArtwork, busy]);
 
   if (enabledVariants.length === 0) {
     return (
@@ -572,7 +732,7 @@ export function StoreProductDesignStudio({
             No colors to design yet
           </p>
           <p className={cn("mx-auto mt-1 max-w-md", dashboardTaskDetailClass)}>
-            Add at least one color on this product first to open Design studio.
+            Add at least one color on this product first to open Mockup builder.
             Each color gets its own decorated mockup here.
           </p>
         </div>
@@ -581,7 +741,7 @@ export function StoreProductDesignStudio({
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[200px_minmax(0,1fr)]">
+    <div className="grid gap-4 lg:grid-cols-[180px_minmax(0,1fr)]">
       <aside className={cn(dashboardCardClass, "h-fit overflow-hidden")}>
         <div className="border-b border-[#ebebeb] px-4 py-3">
           <p className="text-[13px] font-semibold text-[#303030]">Colors</p>
@@ -628,8 +788,8 @@ export function StoreProductDesignStudio({
               {activeVariant?.name || "Design"}
             </h2>
             <p className={cn("mt-0.5", dashboardTaskDetailClass)}>
-              Same studio tools as Design Studio — place art, then save onto
-              colors.
+              Upload artwork, clean the background, position it, then save or
+              apply to all colors.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -638,7 +798,7 @@ export function StoreProductDesignStudio({
               variant="outline"
               className={cn(dashboardControlClass, "h-9")}
               disabled={Boolean(busy) || !hasArtwork}
-              onClick={() => void handleSaveActive()}
+              onClick={() => requestSaveWithScopePrompt("save-color")}
             >
               {busy === "Saving mockup…" ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -649,7 +809,7 @@ export function StoreProductDesignStudio({
               type="button"
               className={cn(dashboardPrimaryButtonClass, "h-9")}
               disabled={Boolean(busy) || !hasArtwork}
-              onClick={() => void handleApplyAll()}
+              onClick={() => void handleApplyAll({ closeAfter: true })}
             >
               {busy === "Applying to all colors…" ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -672,10 +832,11 @@ export function StoreProductDesignStudio({
               selectedLayerId={selectedLayerId}
               onSelectLayer={setSelectedLayerId}
               onChangeTransform={handleChangeLayerTransform}
+              className="max-w-[min(100%,720px)]"
             />
           </div>
 
-          <div className="min-w-0 space-y-4 p-4 sm:p-5 lg:w-[300px] lg:shrink-0">
+          <div className="min-w-0 space-y-4 p-4 sm:p-5 lg:w-[280px] lg:shrink-0">
             <div className="space-y-1.5">
               <Label className="text-[11px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
                 Backdrop
@@ -739,33 +900,51 @@ export function StoreProductDesignStudio({
               <Label className="text-[11px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
                 Placement
               </Label>
-              <Select
-                value={activePreset?.id}
-                onValueChange={(value) => {
-                  if (value) applyPreset(value);
-                }}
-              >
-                <SelectTrigger
-                  className={cn(
-                    dashboardControlClass,
-                    "h-10 w-full justify-between"
-                  )}
+              <div className="flex gap-2">
+                <Select
+                  value={activePreset?.id}
+                  onValueChange={(value) => {
+                    if (value) applyPreset(value);
+                  }}
                 >
-                  <SelectValue>
-                    {activePreset?.label ?? "Select placement"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {placements.map((entry) => (
-                    <SelectItem key={entry.id} value={entry.id}>
-                      {entry.label}
-                      {entry.maxPrintWidthIn
-                        ? ` · ${entry.maxPrintWidthIn}"`
-                        : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                  <SelectTrigger
+                    className={cn(
+                      dashboardControlClass,
+                      "h-10 min-w-0 flex-1 justify-between"
+                    )}
+                  >
+                    <SelectValue>
+                      {activePreset?.label ?? "Select placement"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {placements.map((entry) => (
+                      <SelectItem key={entry.id} value={entry.id}>
+                        {entry.label}
+                        {entry.maxPrintWidthIn
+                          ? ` · ${entry.maxPrintWidthIn}"`
+                          : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={cn(dashboardControlClass, "h-10 shrink-0 px-3")}
+                  disabled={!hasArtwork || !activePreset || isColorStage}
+                  title="Snap artwork to the selected placement"
+                  onClick={() => {
+                    if (activePreset) applyPreset(activePreset.id);
+                  }}
+                >
+                  Snap
+                </Button>
+              </div>
+              <p className={dashboardTaskDetailClass}>
+                New artwork starts on this placement. Drag to fine-tune, or Snap
+                to reset.
+              </p>
             </div>
 
             <div className="space-y-2">
@@ -867,6 +1046,68 @@ export function StoreProductDesignStudio({
         onOpenChange={setPickArtworkOpen}
         onPick={handlePickLibraryArtwork}
       />
+
+      {pendingApplyPrompt ? (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mockup-apply-scope-title"
+            className="w-full max-w-md rounded-2xl border border-[#e3e3e3] bg-white p-5 shadow-xl"
+          >
+            <h3
+              id="mockup-apply-scope-title"
+              className="text-[16px] font-semibold text-[#121a2e]"
+            >
+              Apply artwork to colors?
+            </h3>
+            <p className="mt-2 text-[13px] leading-relaxed text-[#5a6478]">
+              You’re editing{" "}
+              <span className="font-medium text-[#303030]">
+                {activeVariant?.name || "this color"}
+              </span>
+              , and this product has {enabledVariants.length} colors. Apply the
+              same placement to every color, or only save this one?
+            </p>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-9 rounded-lg text-[13px]"
+                disabled={Boolean(busy)}
+                onClick={() => setPendingApplyPrompt(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className={cn(dashboardControlClass, "h-9")}
+                disabled={Boolean(busy)}
+                onClick={() => void handleSaveActive({ closeAfter: true })}
+              >
+                {busy === "Saving mockup…" ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : null}
+                Only {activeVariant?.name || "this color"}
+              </Button>
+              <Button
+                type="button"
+                className={cn(dashboardPrimaryButtonClass, "h-9")}
+                disabled={Boolean(busy)}
+                onClick={() => void handleApplyAll({ closeAfter: true })}
+              >
+                {busy === "Applying to all colors…" ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="size-3.5" />
+                )}
+                Apply to all colors
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
-}
+});

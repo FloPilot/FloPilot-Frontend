@@ -98,7 +98,7 @@ const COLUMN_DEFS: BulkColumnDef[] = [
     id: "insights",
     label: "Insights",
     group: "general",
-    hint: "Talking points shown on review / show stores",
+    hint: "Talking points shown on review and promo stores",
     width: "min-w-[200px]",
   },
   { id: "tags", label: "Tags", group: "general", width: "min-w-[180px]" },

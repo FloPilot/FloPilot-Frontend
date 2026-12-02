@@ -207,15 +207,244 @@ export type ClientStoreNavItem = {
   children?: ClientStoreNavItem[];
 };
 
+export const STORE_NAV_LOGO_SIZES = ["small", "medium", "large"] as const;
+export type StoreNavLogoSize = (typeof STORE_NAV_LOGO_SIZES)[number];
+
+export function normalizeStoreNavLogoSize(value: unknown): StoreNavLogoSize {
+  return value === "small" || value === "large" ? value : "medium";
+}
+
+/** Image sizing for the header logo (theme editor + live storefront). */
+export function storeNavLogoImageClass(size: StoreNavLogoSize): string {
+  switch (size) {
+    case "small":
+      return "h-7 w-auto max-w-[100px] object-contain";
+    case "large":
+      return "h-12 w-auto max-w-[200px] object-contain";
+    default:
+      return "h-9 w-auto max-w-[140px] object-contain";
+  }
+}
+
+/** Initials fallback mark when no logo image is set. */
+export function storeNavLogoFallbackClass(size: StoreNavLogoSize): string {
+  switch (size) {
+    case "small":
+      return "size-7 text-[10px]";
+    case "large":
+      return "size-11 text-[13px]";
+    default:
+      return "size-9 text-[11px]";
+  }
+}
+
+export function storeNavHeaderBarClass(size: StoreNavLogoSize): string {
+  return size === "large" ? "h-[4.5rem]" : "h-16";
+}
+
 export type ClientStoreNavigation = {
   /** store = use store.logoUrl / initials; custom = customLogoUrl; none = text only */
   logoMode?: "store" | "custom" | "none";
   customLogoUrl?: string;
+  /** Header logo display size. Defaults to medium. */
+  logoSize?: StoreNavLogoSize;
   showStoreName?: boolean;
   /** Reserved for future storefront search */
   showSearch?: boolean;
   items: ClientStoreNavItem[];
 };
+
+/** Storefront footer, edited from the theme editor. */
+export type ClientStoreFooter = {
+  enabled: boolean;
+  text: string;
+  showStoreName: boolean;
+};
+
+export function normalizeStoreFooter(value: unknown): ClientStoreFooter {
+  const raw =
+    value && typeof value === "object"
+      ? (value as Partial<ClientStoreFooter>)
+      : {};
+  return {
+    enabled: raw.enabled !== false,
+    text: typeof raw.text === "string" ? raw.text.slice(0, 240) : "",
+    showStoreName: raw.showStoreName !== false,
+  };
+}
+
+export const STORE_THEME_FONTS = [
+  "sans",
+  "serif",
+  "condensed",
+  "display",
+  "rounded",
+  "editorial",
+] as const;
+
+export type StoreThemeFont = (typeof STORE_THEME_FONTS)[number];
+
+export const STORE_THEME_FONT_OPTIONS: { value: StoreThemeFont; label: string }[] =
+  [
+    { value: "sans", label: "Sans" },
+    { value: "serif", label: "Serif" },
+    { value: "condensed", label: "Condensed" },
+    { value: "display", label: "Display" },
+    { value: "rounded", label: "Rounded" },
+    { value: "editorial", label: "Editorial" },
+  ];
+
+export function isStoreThemeFont(value: unknown): value is StoreThemeFont {
+  return (
+    typeof value === "string" &&
+    (STORE_THEME_FONTS as readonly string[]).includes(value)
+  );
+}
+
+/** CSS font stack. Faces other than Geist load with the storefront font scope. */
+export function storeThemeFontStack(font: StoreThemeFont): string {
+  switch (font) {
+    case "serif":
+      return 'var(--font-store-serif), Georgia, "Times New Roman", serif';
+    case "editorial":
+      return 'var(--font-store-editorial), Georgia, "Times New Roman", serif';
+    case "condensed":
+      return 'var(--font-store-condensed), "Arial Narrow", Impact, sans-serif';
+    case "display":
+      return 'var(--font-store-display), Impact, "Arial Narrow", sans-serif';
+    case "rounded":
+      return 'var(--font-store-rounded), "Trebuchet MS", Verdana, sans-serif';
+    default:
+      return "var(--font-geist-sans), system-ui, sans-serif";
+  }
+}
+
+export function normalizeThemePresetId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const id = value.trim().toLowerCase().slice(0, 40);
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) ? id : undefined;
+}
+export type StoreThemeButtonRadius = "square" | "rounded" | "pill";
+export type StoreThemeContentWidth = "narrow" | "standard" | "wide";
+export type StoreThemeCorner = "square" | "rounded" | "pill";
+export type StoreThemeCardRadius = "square" | "rounded" | "large";
+export type StoreThemeMotion = "full" | "reduced";
+
+/** Global theme settings, edited from the theme editor settings panel. */
+export type StoreThemeDesign = {
+  headingFont: StoreThemeFont;
+  bodyFont: StoreThemeFont;
+  buttonRadius: StoreThemeButtonRadius;
+  contentWidth: StoreThemeContentWidth;
+  cardRadius: StoreThemeCardRadius;
+  pillRadius: StoreThemeCorner;
+  inputRadius: StoreThemeCorner;
+  motion: StoreThemeMotion;
+};
+
+export const DEFAULT_THEME_DESIGN: StoreThemeDesign = {
+  headingFont: "sans",
+  bodyFont: "sans",
+  buttonRadius: "rounded",
+  contentWidth: "standard",
+  cardRadius: "rounded",
+  pillRadius: "rounded",
+  inputRadius: "rounded",
+  motion: "full",
+};
+
+function pickCorner(
+  value: unknown,
+  fallback: StoreThemeCorner = "rounded"
+): StoreThemeCorner {
+  return value === "square" || value === "pill" || value === "rounded"
+    ? value
+    : fallback;
+}
+
+export function normalizeThemeDesign(value: unknown): StoreThemeDesign {
+  const raw =
+    value && typeof value === "object"
+      ? (value as Partial<StoreThemeDesign>)
+      : {};
+  return {
+    headingFont: isStoreThemeFont(raw.headingFont) ? raw.headingFont : "sans",
+    bodyFont: isStoreThemeFont(raw.bodyFont) ? raw.bodyFont : "sans",
+    buttonRadius:
+      raw.buttonRadius === "square" || raw.buttonRadius === "pill"
+        ? raw.buttonRadius
+        : "rounded",
+    contentWidth:
+      raw.contentWidth === "narrow" || raw.contentWidth === "wide"
+        ? raw.contentWidth
+        : "standard",
+    cardRadius:
+      raw.cardRadius === "square" || raw.cardRadius === "large"
+        ? raw.cardRadius
+        : "rounded",
+    pillRadius: pickCorner(raw.pillRadius),
+    inputRadius: pickCorner(raw.inputRadius),
+    motion: raw.motion === "reduced" ? "reduced" : "full",
+  };
+}
+
+export function themeDesignClassName(design?: StoreThemeDesign | null): string {
+  const next = normalizeThemeDesign(design);
+  return [
+    "[&_h1]:![font-family:var(--store-heading-font)] [&_h2]:![font-family:var(--store-heading-font)] [&_h3]:![font-family:var(--store-heading-font)]",
+    next.buttonRadius === "pill"
+      ? "[&_button:not([data-store-card])]:!rounded-full [&_[data-store-button]]:!rounded-full"
+      : "",
+    next.buttonRadius === "square"
+      ? "[&_button:not([data-store-card])]:!rounded-none [&_[data-store-button]]:!rounded-none"
+      : "",
+    next.inputRadius === "pill"
+      ? "[&_input]:!rounded-full [&_textarea]:!rounded-full"
+      : "",
+    next.inputRadius === "square"
+      ? "[&_input]:!rounded-none [&_textarea]:!rounded-none"
+      : "",
+    next.motion === "reduced"
+      ? "[&_*]:!transition-none [&_*]:!animate-none"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function themeDesignStyle(design?: StoreThemeDesign | null): {
+  "--store-card-radius": string;
+  "--store-pill-radius": string;
+  "--store-content-max": string;
+  "--store-heading-font": string;
+  "--store-body-font": string;
+  fontFamily: string;
+} {
+  const next = normalizeThemeDesign(design);
+  return {
+    "--store-card-radius":
+      next.cardRadius === "square"
+        ? "0px"
+        : next.cardRadius === "large"
+          ? "20px"
+          : "12px",
+    "--store-pill-radius":
+      next.pillRadius === "square"
+        ? "0px"
+        : next.pillRadius === "pill"
+          ? "999px"
+          : "6px",
+    "--store-content-max":
+      next.contentWidth === "narrow"
+        ? "760px"
+        : next.contentWidth === "wide"
+          ? "1400px"
+          : "1200px",
+    "--store-heading-font": storeThemeFontStack(next.headingFont),
+    "--store-body-font": storeThemeFontStack(next.bodyFont),
+    fontFamily: "var(--store-body-font)",
+  };
+}
 
 export type ClientStoreTheme = {
   pages: ClientStorePage[];
@@ -224,6 +453,12 @@ export type ClientStoreTheme = {
   sections: ClientStoreSection[];
   /** Customizable storefront header menu. */
   navigation?: ClientStoreNavigation;
+  /** Typography, buttons, and layout shared by the storefront. */
+  design?: StoreThemeDesign;
+  /** Storefront footer copy. */
+  footer?: ClientStoreFooter;
+  /** Theme library preset last applied to this store. */
+  presetId?: string;
 };
 
 export type StoreWidgetDefinition = {
@@ -389,6 +624,7 @@ export function defaultNavigationFromPages(
 
   return {
     logoMode: "store",
+    logoSize: "medium",
     showStoreName: true,
     showSearch: false,
     items,
@@ -409,7 +645,9 @@ function normalizeNavItemFields(
   index: number,
   allowChildren: boolean
 ): ClientStoreNavItem | null {
-  if (!item || typeof item !== "object" || !item.label) return null;
+  if (!item || typeof item !== "object" || typeof item.label !== "string") {
+    return null;
+  }
   const type = STORE_NAV_ITEM_TYPES.includes(item.type as StoreNavItemType)
     ? (item.type as StoreNavItemType)
     : ("page" as const);
@@ -426,7 +664,7 @@ function normalizeNavItemFields(
 
   return {
     id: item.id || `snav-${index}-${Date.now()}`,
-    label: String(item.label).trim().slice(0, 60) || "Link",
+    label: item.label.slice(0, 60),
     type,
     targetId: item.targetId,
     href: item.href,
@@ -454,6 +692,7 @@ export function ensureStoreNavigation(
         ? navigation.logoMode
         : "store",
     customLogoUrl: navigation.customLogoUrl,
+    logoSize: normalizeStoreNavLogoSize(navigation.logoSize),
     showStoreName: navigation.showStoreName !== false,
     showSearch: navigation.showSearch === true,
     items: items.length ? items : defaultNavigationFromPages(pages).items,
@@ -880,6 +1119,9 @@ function syncThemeSections(theme: {
   pages: ClientStorePage[];
   collections: ClientStoreCollection[];
   navigation?: ClientStoreNavigation | null;
+  design?: StoreThemeDesign | null;
+  footer?: ClientStoreFooter | null;
+  presetId?: string | null;
 }, legacy?: {
   headline?: string;
   description?: string;
@@ -889,6 +1131,7 @@ function syncThemeSections(theme: {
   const pages = sortPages(ensureSystemPages(theme.pages, legacy));
   const home =
     pages.find((page) => page.handle === "home") || pages[0] || null;
+  const presetId = normalizeThemePresetId(theme.presetId);
   return {
     pages,
     collections: (theme.collections || [])
@@ -896,7 +1139,38 @@ function syncThemeSections(theme: {
       .sort((a, b) => a.sortOrder - b.sortOrder),
     sections: home?.sections || [],
     navigation: ensureStoreNavigation(theme.navigation, pages),
+    design: normalizeThemeDesign(theme.design),
+    footer: normalizeStoreFooter(theme.footer),
+    ...(presetId ? { presetId } : {}),
   };
+}
+
+export function updateThemeDesign(
+  theme: ClientStoreTheme,
+  patch: Partial<StoreThemeDesign>
+): ClientStoreTheme {
+  return syncThemeSections({
+    pages: theme.pages,
+    collections: theme.collections,
+    navigation: theme.navigation,
+    design: { ...normalizeThemeDesign(theme.design), ...patch },
+    footer: theme.footer,
+    presetId: theme.presetId,
+  });
+}
+
+export function updateThemeFooter(
+  theme: ClientStoreTheme,
+  patch: Partial<ClientStoreFooter>
+): ClientStoreTheme {
+  return syncThemeSections({
+    pages: theme.pages,
+    collections: theme.collections,
+    navigation: theme.navigation,
+    design: theme.design,
+    footer: { ...normalizeStoreFooter(theme.footer), ...patch },
+    presetId: theme.presetId,
+  });
 }
 
 /** Seed a sensible default theme if the store has none yet. */
@@ -930,6 +1204,9 @@ export function ensureStoreTheme(
         pages: theme.pages,
         collections: theme.collections || [],
         navigation: theme.navigation,
+        design: theme.design,
+        footer: theme.footer,
+        presetId: theme.presetId,
       },
       legacy
     );
@@ -951,6 +1228,9 @@ export function ensureStoreTheme(
         pages: [home, createProductPage(), createAboutPage()],
         collections: theme.collections || [],
         navigation: theme.navigation,
+        design: theme.design,
+        footer: theme.footer,
+        presetId: theme.presetId,
       },
       legacy
     );
@@ -986,6 +1266,9 @@ export function updateThemePage(
     pages,
     collections: theme.collections,
     navigation: theme.navigation,
+    design: theme.design,
+    footer: theme.footer,
+    presetId: theme.presetId,
   });
 }
 
@@ -1034,6 +1317,9 @@ export function createStorePage(
       pages: [...theme.pages, page],
       collections: theme.collections,
       navigation: theme.navigation,
+      design: theme.design,
+      footer: theme.footer,
+      presetId: theme.presetId,
     }),
     page,
   };
@@ -1048,6 +1334,9 @@ export function updateThemeNavigation(
     pages: theme.pages,
     collections: theme.collections,
     navigation,
+    design: theme.design,
+    footer: theme.footer,
+    presetId: theme.presetId,
   });
 }
 

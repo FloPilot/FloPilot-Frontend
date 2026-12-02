@@ -56,6 +56,7 @@ export function AddCustomerDialog({
   title = "Add customer",
   description = "Only a company name is required — add contact and billing details whenever you’re ready.",
   submitLabel = "Add customer",
+  initialCompany = "",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -63,6 +64,8 @@ export function AddCustomerDialog({
   title?: string;
   description?: string;
   submitLabel?: string;
+  /** Prefill company when the parent already has a name, such as a search. */
+  initialCompany?: string;
 }) {
   const [form, setForm] = useState<NewCustomerInput>(EMPTY_NEW_CUSTOMER);
   const [logo, setLogo] = useState<string | null>(null);
@@ -75,13 +78,16 @@ export function AddCustomerDialog({
 
   useEffect(() => {
     if (open) {
-      setForm(EMPTY_NEW_CUSTOMER);
+      setForm({
+        ...EMPTY_NEW_CUSTOMER,
+        company: initialCompany.trim(),
+      });
       setLogo(null);
       setAccentColorKey(randomAccentKey());
       setAccentSeed(newAccentSeed());
       setError(null);
     }
-  }, [open]);
+  }, [open, initialCompany]);
 
   const updateField = <K extends keyof NewCustomerInput>(
     key: K,

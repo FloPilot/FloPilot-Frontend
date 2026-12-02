@@ -7,7 +7,11 @@ import {
   getEnabledNavItems,
   isNavItemActive,
   navItemHasSubmenu,
+  normalizeStoreNavLogoSize,
   resolveNavItemAction,
+  storeNavHeaderBarClass,
+  storeNavLogoFallbackClass,
+  storeNavLogoImageClass,
   type ClientStoreNavItem,
   type ClientStoreNavigation,
   type ClientStoreTheme,
@@ -51,6 +55,7 @@ export function StoreHeader({
         : store.logoUrl;
   const showName = navigation.showStoreName !== false;
   const showLogoBlock = navigation.logoMode !== "none" || showName;
+  const logoSize = normalizeStoreNavLogoSize(navigation.logoSize);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -79,7 +84,12 @@ export function StoreHeader({
 
   return (
     <header className="relative z-30 shrink-0 overflow-visible border-b border-[#e3e3e3] bg-white/95 backdrop-blur-sm">
-      <div className="relative mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 overflow-visible px-4 sm:px-6">
+      <div
+        className={cn(
+          "relative mx-auto flex max-w-[var(--store-content-max,1200px)] items-center justify-between gap-4 overflow-visible px-4 sm:px-6",
+          storeNavHeaderBarClass(logoSize)
+        )}
+      >
         <div className="flex min-w-0 items-center gap-3">
           {showLogoBlock ? (
             <button
@@ -99,11 +109,14 @@ export function StoreHeader({
                 <img
                   src={logoUrl}
                   alt=""
-                  className="h-9 w-auto max-w-[140px] object-contain"
+                  className={storeNavLogoImageClass(logoSize)}
                 />
               ) : navigation.logoMode !== "none" ? (
                 <div
-                  className="flex size-9 shrink-0 items-center justify-center rounded-lg text-[11px] font-semibold text-white"
+                  className={cn(
+                    "flex shrink-0 items-center justify-center rounded-lg font-semibold text-white",
+                    storeNavLogoFallbackClass(logoSize)
+                  )}
                   style={{ background: accentHex }}
                 >
                   {brand.slice(0, 2).toUpperCase()}

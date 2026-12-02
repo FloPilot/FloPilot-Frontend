@@ -9,9 +9,11 @@ import type {
 } from "@/lib/client-store-theme";
 import type { PublicClientStoreProduct } from "@/lib/client-stores";
 import {
+  getClientStoreInventoryQty,
   getMockupsForColor,
   getPrimaryMockupUrl,
   getProductColorNames,
+  normalizeClientStoreFulfillmentMode,
 } from "@/lib/client-stores";
 import { sampleImageCornerColor } from "@/lib/sample-image-color";
 import { StoreProductCommerceMeta } from "@/components/stores/store-product-commerce-meta";
@@ -166,7 +168,7 @@ export function StoreProductDetailPreview({
       className={cn(compact ? "px-4 py-6" : "px-4 py-8 sm:px-6 sm:py-10")}
       style={{ background: bg, color: textColor }}
     >
-      <div className="mx-auto grid max-w-[1200px] gap-6 lg:grid-cols-2 lg:gap-10">
+      <div className="mx-auto grid max-w-[var(--store-content-max,1200px)] gap-6 lg:grid-cols-2 lg:gap-10">
         <div>
           <ProductMediaFrame
             imageUrl={image}
@@ -255,6 +257,8 @@ export function StoreProductDetailPreview({
                   return (
                     <div
                       key={option}
+                      data-variant-pill=""
+                      style={{ borderRadius: "var(--store-pill-radius, 6px)" }}
                       className={cn(
                         "inline-flex items-center gap-2 rounded-md border px-3 py-2 text-[13px]",
                         active
@@ -289,6 +293,8 @@ export function StoreProductDetailPreview({
                   return (
                     <div
                       key={row.size}
+                      data-variant-pill=""
+                      style={{ borderRadius: "var(--store-pill-radius, 6px)" }}
                       className={cn(
                         "min-w-11 rounded-md border px-3 py-2 text-center text-[13px] font-medium",
                         active
@@ -359,7 +365,7 @@ export function StoreProductDetailInteractive({
       className="px-4 py-6 sm:px-6 sm:py-10"
       style={{ background: bg, color: textColor }}
     >
-      <div className="mx-auto grid max-w-[1200px] gap-8 lg:grid-cols-2 lg:gap-12">
+      <div className="mx-auto grid max-w-[var(--store-content-max,1200px)] gap-8 lg:grid-cols-2 lg:gap-12">
         <div>
           <ProductMediaFrame
             imageUrl={activeMockup}
@@ -471,6 +477,8 @@ export function StoreProductDetailInteractive({
                     <button
                       key={option}
                       type="button"
+                      data-variant-pill=""
+                      style={{ borderRadius: "var(--store-pill-radius, 6px)" }}
                       onClick={() => controls.onColorChange(option)}
                       className={cn(
                         "inline-flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] transition-colors",
@@ -498,13 +506,31 @@ export function StoreProductDetailInteractive({
             <div className="mt-2.5 flex flex-wrap gap-2">
               {enabledSizes.map((row) => {
                 const active = controls.size === row.size;
+                const warehouse =
+                  normalizeClientStoreFulfillmentMode(
+                    product.fulfillmentMode
+                  ) === "warehouse";
+                const onHand = warehouse
+                  ? getClientStoreInventoryQty(product, {
+                      colorName: controls.color,
+                      size: row.size,
+                    })
+                  : Number.POSITIVE_INFINITY;
+                const soldOut =
+                  warehouse &&
+                  product.allowBackorder !== true &&
+                  onHand <= 0;
                 return (
                   <button
                     key={row.size}
                     type="button"
+                    data-variant-pill=""
+                    style={{ borderRadius: "var(--store-pill-radius, 6px)" }}
+                    disabled={soldOut}
                     onClick={() => controls.onSizeChange(row.size)}
                     className={cn(
                       "min-w-11 rounded-md border px-3 py-2 text-[13px] font-medium transition-colors",
+                      soldOut && "cursor-not-allowed opacity-40",
                       active
                         ? "border-[#303030] bg-[#303030] text-white"
                         : "border-[#e3e3e3] text-[#616161] hover:border-[#c9cccf]"
@@ -521,20 +547,70 @@ export function StoreProductDetailInteractive({
             <div className="mt-6">
               <Label className="text-[13px] font-medium">Quantity</Label>
               <div className="mt-2.5">
-                <StoreQtyStepper
-                  value={controls.qty}
-                  min={Math.max(
+                {(() => {
+                  const warehouse =
+                    normalizeClientStoreFulfillmentMode(
+                      product.fulfillmentMode
+                    ) === "warehouse";
+                  const onHand = warehouse
+                    ? getClientStoreInventoryQty(product, {
+                        colorName: controls.color,
+                        size: controls.size,
+                      })
+                    : Number.POSITIVE_INFINITY;
+                  const minQty = Math.max(
                     1,
                     Math.floor(Number(product.minOrderQty) || 0) || 1
-                  )}
-                  onChange={controls.onQtyChange}
-                />
+                  );
+                  const stockLimited =
+                    warehouse && product.allowBackorder !== true;
+                  const maxQty = stockLimited
+                    ? Math.max(0, Math.floor(onHand))
+                    : undefined;
+                  const stepperMin =
+                    stockLimited && onHand <= 0 ? 0 : minQty;
+                  return (
+                    <StoreQtyStepper
+                      value={controls.qty}
+                      min={Math.max(1, stepperMin) || 1}
+                      max={
+                        maxQty != null && maxQty > 0
+                          ? Math.max(1, maxQty)
+                          : maxQty === 0
+                            ? 1
+                            : undefined
+                      }
+                      disabled={stockLimited && onHand <= 0}
+                      onChange={controls.onQtyChange}
+                    />
+                  );
+                })()}
               </div>
               {Number(product.minOrderQty) > 0 ? (
                 <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
                   Minimum {product.minOrderQty} pieces for this product
                 </p>
               ) : null}
+              {(() => {
+                if (
+                  normalizeClientStoreFulfillmentMode(
+                    product.fulfillmentMode
+                  ) !== "warehouse" ||
+                  product.allowBackorder === true ||
+                  !controls.size
+                ) {
+                  return null;
+                }
+                const onHand = getClientStoreInventoryQty(product, {
+                  colorName: controls.color,
+                  size: controls.size,
+                });
+                return (
+                  <p className="mt-1.5 text-[11px] text-[#8a8a8a]">
+                    {onHand > 0 ? `${onHand} in stock` : "Out of stock"}
+                  </p>
+                );
+              })()}
             </div>
           ) : null}
 
@@ -542,7 +618,18 @@ export function StoreProductDetailInteractive({
             <div className="mt-8 flex flex-col gap-3 sm:flex-row">
               <Button
                 type="button"
-                disabled={!controls.size || controls.storeOpen === false}
+                disabled={
+                  !controls.size ||
+                  controls.storeOpen === false ||
+                  (normalizeClientStoreFulfillmentMode(
+                    product.fulfillmentMode
+                  ) === "warehouse" &&
+                    product.allowBackorder !== true &&
+                    getClientStoreInventoryQty(product, {
+                      colorName: controls.color,
+                      size: controls.size,
+                    }) <= 0)
+                }
                 className="h-11 flex-1 rounded-lg text-[13px] font-semibold text-white hover:opacity-95 disabled:opacity-50"
                 style={{ background: accentHex }}
                 onClick={controls.onAddToCart}

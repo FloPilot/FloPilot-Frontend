@@ -37,6 +37,9 @@ import {
   ensureStoreNavigation,
   isStorefrontNavPage,
   newStoreNavItemId,
+  normalizeStoreNavLogoSize,
+  storeNavLogoFallbackClass,
+  storeNavLogoImageClass,
   updateThemeNavigation,
   type ClientStoreNavItem,
   type ClientStoreNavigation,
@@ -562,6 +565,7 @@ export function StoreNavigationPanel({
     navigation.logoMode === "custom" || navigation.logoMode === "none"
       ? navigation.logoMode
       : "store";
+  const logoSize = normalizeStoreNavLogoSize(navigation.logoSize);
 
   const visibleLinks = navigation.items.filter((item) => item.enabled !== false);
   const editingChild = Boolean(selection?.parent);
@@ -601,17 +605,22 @@ export function StoreNavigationPanel({
                 Storefront header
               </span>
             </div>
-            <div className="flex h-14 items-center justify-between gap-4 px-4">
+            <div className="flex min-h-14 items-center justify-between gap-4 px-4 py-2">
               <div className="flex min-w-0 items-center gap-2.5">
                 {logoPreview ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={logoPreview}
                     alt=""
-                    className="h-8 w-auto max-w-[120px] object-contain"
+                    className={storeNavLogoImageClass(logoSize)}
                   />
                 ) : logoMode !== "none" ? (
-                  <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-[#303030] text-[10px] font-semibold text-white">
+                  <div
+                    className={cn(
+                      "flex shrink-0 items-center justify-center rounded-md bg-[#303030] font-semibold text-white",
+                      storeNavLogoFallbackClass(logoSize)
+                    )}
+                  >
                     {storeName.slice(0, 2).toUpperCase()}
                   </div>
                 ) : null}
@@ -706,6 +715,36 @@ export function StoreNavigationPanel({
                 className="h-8 max-w-sm border-[#e3e3e3] text-[12px]"
                 placeholder="Custom logo URL"
               />
+            ) : null}
+            {logoMode !== "none" ? (
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
+                  Size
+                </span>
+                <div className="inline-flex rounded-lg border border-[#e3e3e3] bg-white p-0.5">
+                  {(
+                    [
+                      ["small", "Small"],
+                      ["medium", "Medium"],
+                      ["large", "Large"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => patchNavigation({ logoSize: value })}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors",
+                        logoSize === value
+                          ? "bg-[#f6f6f7] text-[#121a2e]"
+                          : "text-[#616161] hover:text-[#303030]"
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : null}
           </div>
         </div>

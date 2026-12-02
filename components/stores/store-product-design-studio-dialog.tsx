@@ -14,7 +14,10 @@ import {
   Wand2,
 } from "lucide-react";
 import { DesignStudioBlankRequired } from "@/components/design-studio/design-studio-blank-required";
-import { StoreProductDesignStudio } from "@/components/stores/store-product-design-studio";
+import {
+  StoreProductDesignStudio,
+  type StoreProductDesignStudioHandle,
+} from "@/components/stores/store-product-design-studio";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import {
@@ -231,9 +234,12 @@ export function StoreProductDesignStudioDialog({
   const [blankBusy, setBlankBusy] = useState(false);
   const [blankError, setBlankError] = useState<string | null>(null);
   const [studioKey, setStudioKey] = useState(0);
+  const [studioCanSave, setStudioCanSave] = useState(false);
+  const [studioBusy, setStudioBusy] = useState(false);
 
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
+  const studioRef = useRef<StoreProductDesignStudioHandle>(null);
 
   const enabledVariants = useMemo(
     () => variants.filter((variant) => variant.enabled !== false && variant.name),
@@ -298,6 +304,8 @@ export function StoreProductDesignStudioDialog({
       setFrontBlank(null);
       setBackBlank(null);
       setBlankError(null);
+      setStudioCanSave(false);
+      setStudioBusy(false);
       const nextStep = resolveOpenStep();
       setStep(nextStep);
       if (nextStep === "studio") setStudioKey((key) => key + 1);
@@ -432,8 +440,8 @@ export function StoreProductDesignStudioDialog({
       : step === "blank"
         ? "Add a garment blank"
         : step === "studio"
-          ? "Design studio"
-          : "Design studio";
+          ? "Mockup builder"
+          : "Mockup builder";
 
   const description =
     step === "library"
@@ -443,14 +451,14 @@ export function StoreProductDesignStudioDialog({
           ? `No garment photos on this product yet. Upload a blank, or pull one from ${supplierLabel} when you set up colors.`
           : "Upload a blank garment photo so you can place artwork on it."
         : step === "studio"
-          ? "Place artwork on each color, then save decorated mockups back to this product."
-          : "Start fresh, or pull artwork from your Design Studio library.";
+          ? "Upload a logo, clean it up, place it on the garment, then apply the same placement to every color."
+          : "Start fresh with a logo, or pull artwork from your Design Studio library.";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={step !== "studio"}
-        className="flex h-[min(94vh,920px)] max-h-[min(94vh,920px)] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl"
+        className="!flex h-[min(98vh,1120px)] max-h-[min(98vh,1120px)] w-[min(96vw,1520px)] !max-w-[min(96vw,1520px)] flex-col gap-0 overflow-hidden p-0 sm:!max-w-[min(96vw,1520px)]"
       >
         <DialogHeader className="shrink-0 border-b border-[#ebebeb] px-5 py-4 sm:px-6">
           <div className="flex items-start gap-3 pr-8">
@@ -482,9 +490,15 @@ export function StoreProductDesignStudioDialog({
               <Button
                 type="button"
                 className={cn(dashboardPrimaryButtonClass, "h-9 shrink-0")}
-                onClick={() => onOpenChange(false)}
+                disabled={studioBusy || !studioCanSave}
+                onClick={() => studioRef.current?.saveAndApply()}
               >
-                Done
+                {studioBusy ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="size-3.5" />
+                )}
+                Save and apply
               </Button>
             ) : null}
           </div>
@@ -770,15 +784,21 @@ export function StoreProductDesignStudioDialog({
           ) : null}
 
           {step === "studio" ? (
-            <div className="p-4 sm:p-5">
+            <div className="p-3 sm:p-4 lg:p-5">
               <StoreProductDesignStudio
                 key={studioKey}
+                ref={studioRef}
                 variants={variants}
                 design={design}
                 productName={productName}
                 onVariantsChange={onVariantsChange}
                 onDesignChange={onDesignChange}
                 onError={onError}
+                onComplete={() => onOpenChange(false)}
+                onSaveStateChange={({ canSave, busy }) => {
+                  setStudioCanSave(canSave);
+                  setStudioBusy(busy);
+                }}
               />
             </div>
           ) : null}

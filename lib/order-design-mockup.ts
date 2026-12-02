@@ -124,6 +124,28 @@ export function defaultColorStageTransform(): DesignMockupTransform {
   return { x: 0.5, y: 0.5, scale: 0.42, rotation: 0 };
 }
 
+/** True when two transforms match within a small epsilon (drag jitter / float noise). */
+export function transformsApproxEqual(
+  a: DesignMockupTransform | null | undefined,
+  b: DesignMockupTransform | null | undefined,
+  epsilon = 0.012
+): boolean {
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.x - b.x) <= epsilon &&
+    Math.abs(a.y - b.y) <= epsilon &&
+    Math.abs(a.scale - b.scale) <= epsilon &&
+    Math.abs((a.rotation ?? 0) - (b.rotation ?? 0)) <= 1
+  );
+}
+
+/** True when art is still on the stock centered default (not a placement preset). */
+export function isApproxDefaultTransform(
+  transform: DesignMockupTransform | null | undefined
+): boolean {
+  return transformsApproxEqual(transform, defaultTransform());
+}
+
 /**
  * Prefer a solid color backdrop for placements that aren't printed on the
  * outer garment face (neck labels, tags, inside prints).
@@ -162,7 +184,11 @@ export function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Simple corner flood-fill style background removal for solid/white backdrops. */
+/**
+ * Edge-connected background removal for logos / artwork on solid backdrops.
+ * Only clears pixels reachable from the image border that match the sampled
+ * backdrop — interior colors that match the bg (e.g. white in a logo) stay.
+ */
 export async function removeImageBackground(
   sourceUrl: string,
   tolerance = 42
@@ -171,25 +197,33 @@ export async function removeImageBackground(
   const canvas = document.createElement("canvas");
   canvas.width = image.naturalWidth || image.width;
   canvas.height = image.naturalHeight || image.height;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return sourceUrl;
 
   ctx.drawImage(image, 0, 0);
   const { width, height } = canvas;
+  if (width < 2 || height < 2) return sourceUrl;
+
   const imageData = ctx.getImageData(0, 0, width, height);
   const data = imageData.data;
+  const pixelCount = width * height;
 
   const sample = (x: number, y: number) => {
     const i = (y * width + x) * 4;
-    return [data[i], data[i + 1], data[i + 2]] as const;
+    return [data[i], data[i + 1], data[i + 2], data[i + 3]] as const;
   };
 
   const corners = [
-    sample(2, 2),
-    sample(width - 3, 2),
-    sample(2, height - 3),
-    sample(width - 3, height - 3),
-  ];
+    sample(Math.min(2, width - 1), Math.min(2, height - 1)),
+    sample(Math.max(0, width - 3), Math.min(2, height - 1)),
+    sample(Math.min(2, width - 1), Math.max(0, height - 3)),
+    sample(Math.max(0, width - 3), Math.max(0, height - 3)),
+  ].filter((rgba) => rgba[3] > 8);
+
+  if (corners.length === 0) {
+    return canvas.toDataURL("image/png");
+  }
+
   const avg = corners
     .reduce(
       (acc, rgb) => [acc[0] + rgb[0], acc[1] + rgb[1], acc[2] + rgb[2]],
@@ -197,14 +231,73 @@ export async function removeImageBackground(
     )
     .map((v) => v / corners.length) as [number, number, number];
 
-  for (let i = 0; i < data.length; i += 4) {
+  const matchesBg = (index: number) => {
+    const i = index * 4;
+    if (data[i + 3] < 8) return true;
     const dr = data[i] - avg[0];
     const dg = data[i + 1] - avg[1];
     const db = data[i + 2] - avg[2];
-    const distance = Math.sqrt(dr * dr + dg * dg + db * db);
-    if (distance <= tolerance) {
-      data[i + 3] = 0;
+    return Math.sqrt(dr * dr + dg * dg + db * db) <= tolerance;
+  };
+
+  const visited = new Uint8Array(pixelCount);
+  const queue = new Int32Array(pixelCount);
+  let head = 0;
+  let tail = 0;
+
+  const enqueue = (x: number, y: number) => {
+    const index = y * width + x;
+    if (visited[index]) return;
+    if (!matchesBg(index)) return;
+    visited[index] = 1;
+    queue[tail++] = index;
+  };
+
+  for (let x = 0; x < width; x++) {
+    enqueue(x, 0);
+    enqueue(x, height - 1);
+  }
+  for (let y = 0; y < height; y++) {
+    enqueue(0, y);
+    enqueue(width - 1, y);
+  }
+
+  while (head < tail) {
+    const index = queue[head++];
+    const x = index % width;
+    const y = (index / width) | 0;
+    if (x > 0) enqueue(x - 1, y);
+    if (x + 1 < width) enqueue(x + 1, y);
+    if (y > 0) enqueue(x, y - 1);
+    if (y + 1 < height) enqueue(x, y + 1);
+  }
+
+  // Clear connected background, then soften the cut edge one pixel inward.
+  for (let index = 0; index < pixelCount; index++) {
+    if (visited[index]) {
+      data[index * 4 + 3] = 0;
     }
+  }
+
+  const edgeFeather = new Uint8Array(pixelCount);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const index = y * width + x;
+      if (visited[index] || data[index * 4 + 3] < 8) continue;
+      if (
+        visited[index - 1] ||
+        visited[index + 1] ||
+        visited[index - width] ||
+        visited[index + width]
+      ) {
+        edgeFeather[index] = 1;
+      }
+    }
+  }
+  for (let index = 0; index < pixelCount; index++) {
+    if (!edgeFeather[index]) continue;
+    const alpha = data[index * 4 + 3];
+    data[index * 4 + 3] = Math.max(0, Math.round(alpha * 0.55));
   }
 
   ctx.putImageData(imageData, 0, 0);
