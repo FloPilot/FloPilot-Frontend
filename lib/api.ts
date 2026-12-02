@@ -3070,12 +3070,35 @@ export async function createClientStoreCheckout(
   return callApi<{
     paid?: boolean;
     payUrl: string | null;
+    clientSecret?: string | null;
+    paymentIntentId?: string | null;
+    publishableKey?: string | null;
+    stripeAccountId?: string | null;
     sessionId?: string;
     submissionId: string;
     amount: number;
     creditApplied?: number;
     orderId?: string | null;
   }>("createClientStoreCheckout", {
+    method: "POST",
+    body: { token, ...body },
+  });
+}
+
+export async function confirmClientStoreCheckout(
+  token: string,
+  body: {
+    submissionId: string;
+    paymentIntentId: string;
+  }
+) {
+  return callApi<{
+    ok: boolean;
+    paid: boolean;
+    submissionId: string;
+    orderId?: string | null;
+    alreadyPaid?: boolean;
+  }>("confirmClientStoreCheckout", {
     method: "POST",
     body: { token, ...body },
   });

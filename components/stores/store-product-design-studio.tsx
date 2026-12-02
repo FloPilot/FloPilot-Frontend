@@ -37,16 +37,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useArtworkClipboardPaste } from "@/hooks/use-artwork-clipboard-paste";
 import {
   compressStoreMockupDataUrl,
   isImageUpload,
   readImagePreviewDataUrl,
 } from "@/lib/artwork-preview";
+import { enhanceMockupClarity } from "@/lib/mockup-clarity";
 import type {
   ClientStoreColorVariant,
   ClientStoreDesignArtLayer,
   ClientStoreDesignTransform,
   ClientStoreProductDesign,
+  ClientStoreViewArt,
 } from "@/lib/client-stores";
 import type { DetectedArtworkColor } from "@/lib/artwork-color-tools";
 import {
@@ -71,6 +74,7 @@ import {
   defaultTransform,
   garmentBlankViewLabel,
   isApproxDefaultTransform,
+  STORE_MOCKUP_EXPORT_SIZE,
   transformFromPreset,
   transformsApproxEqual,
   type GarmentBlankView,
@@ -83,9 +87,21 @@ import { cn } from "@/lib/utils";
 type BlankView = GarmentBlankView;
 
 const VIEW_SLOT: Record<BlankView, number> = { front: 0, back: 1 };
+const BLANK_VIEWS: BlankView[] = ["front", "back"];
 
 function resolveVariantHex(variant?: ClientStoreColorVariant | null): string {
   return variant?.colorHex?.trim() || "#9CA3AF";
+}
+
+/** True when a stashed front/back face has composable artwork layers. */
+function viewArtComposable(art?: ClientStoreViewArt | null): boolean {
+  return artLayersForCompose(normalizeArtLayers(art || undefined)).length > 0;
+}
+
+function describeAppliedViews(views: BlankView[]): string {
+  if (views.length === 0) return "mockup";
+  if (views.length === 1) return `${views[0]} mockup`;
+  return "front and back mockups";
 }
 
 function blankSourceFor(
@@ -137,21 +153,121 @@ function toStoreArtLayers(
   }));
 }
 
-function initialDesign(
-  design: ClientStoreProductDesign | undefined
-): ClientStoreProductDesign {
-  const artLayers = normalizeArtLayers(design);
-  const primary = syncPrimaryFromLayers(artLayers);
+function emptyViewArt(
+  stageMode: "garment" | "color" = "garment"
+): ClientStoreViewArt {
   return {
-    stageMode: design?.stageMode ?? "garment",
-    blankView: design?.blankView ?? "front",
-    ...design,
-    artLayers: toStoreArtLayers(artLayers),
-    transform: primary.transform ?? design?.transform ?? defaultTransform(),
+    artLayers: [],
+    artworkUrl: undefined,
+    artworkCleanUrl: undefined,
+    backgroundRemoved: false,
+    transform: stageMode === "color" ? defaultColorStageTransform() : defaultTransform(),
+    stageMode,
+  };
+}
+
+function snapshotViewArt(design: ClientStoreProductDesign): ClientStoreViewArt {
+  const layers = normalizeArtLayers(design);
+  const primary = syncPrimaryFromLayers(layers);
+  return {
+    artLayers: toStoreArtLayers(layers),
     artworkUrl: primary.artworkUrl,
     artworkCleanUrl: primary.artworkCleanUrl,
     backgroundRemoved: primary.backgroundRemoved,
+    transform: primary.transform || design.transform || defaultTransform(),
+    placementPresetId: design.placementPresetId,
+    stageMode: design.stageMode === "color" ? "color" : "garment",
   };
+}
+
+function designFromViewArt(
+  base: ClientStoreProductDesign,
+  view: BlankView,
+  art: ClientStoreViewArt | undefined
+): ClientStoreProductDesign {
+  const stageMode = art?.stageMode === "color" ? "color" : "garment";
+  const seed: ClientStoreProductDesign = {
+    ...base,
+    blankView: view,
+    stageMode,
+    artLayers: art?.artLayers || [],
+    artworkUrl: art?.artworkUrl,
+    artworkCleanUrl: art?.artworkCleanUrl,
+    backgroundRemoved: art?.backgroundRemoved,
+    transform:
+      art?.transform ||
+      (stageMode === "color" ? defaultColorStageTransform() : defaultTransform()),
+    placementPresetId: art?.placementPresetId,
+  };
+  const layers = normalizeArtLayers(seed);
+  const primary = syncPrimaryFromLayers(layers);
+  return {
+    ...seed,
+    artLayers: toStoreArtLayers(layers),
+    artworkUrl: primary.artworkUrl,
+    artworkCleanUrl: primary.artworkCleanUrl,
+    backgroundRemoved: primary.backgroundRemoved,
+    transform: primary.transform || seed.transform,
+  };
+}
+
+function withSyncedViewArt(
+  design: ClientStoreProductDesign
+): ClientStoreProductDesign {
+  const view: BlankView = design.blankView === "back" ? "back" : "front";
+  const other: BlankView = view === "front" ? "back" : "front";
+  return {
+    ...design,
+    viewArt: {
+      [other]: design.viewArt?.[other] || emptyViewArt(design.stageMode),
+      [view]: snapshotViewArt(design),
+    },
+  };
+}
+
+function initialDesign(
+  design: ClientStoreProductDesign | undefined
+): ClientStoreProductDesign {
+  const view: BlankView = design?.blankView === "back" ? "back" : "front";
+  const other: BlankView = view === "front" ? "back" : "front";
+  const hasViewArt = Boolean(design?.viewArt?.front || design?.viewArt?.back);
+
+  // Prefer explicit per-view stacks. Legacy designs only had one shared stack —
+  // assign that stack to the last-edited view and leave the other face empty.
+  const activeArt = hasViewArt
+    ? design?.viewArt?.[view]
+    : {
+        artLayers: design?.artLayers,
+        artworkUrl: design?.artworkUrl,
+        artworkCleanUrl: design?.artworkCleanUrl,
+        backgroundRemoved: design?.backgroundRemoved,
+        transform: design?.transform,
+        placementPresetId: design?.placementPresetId,
+        stageMode: design?.stageMode,
+      };
+
+  const seeded = designFromViewArt(
+    {
+      stageMode: design?.stageMode ?? "garment",
+      blankView: view,
+      libraryDesignId: design?.libraryDesignId,
+      updatedAt: design?.updatedAt,
+      transform: design?.transform ?? defaultTransform(),
+      viewArt: design?.viewArt,
+    },
+    view,
+    activeArt
+  );
+
+  return withSyncedViewArt({
+    ...seeded,
+    viewArt: {
+      [view]: snapshotViewArt(seeded),
+      [other]:
+        design?.viewArt?.[other] ||
+        (hasViewArt ? emptyViewArt(seeded.stageMode) : emptyViewArt(seeded.stageMode)),
+    },
+  });
 }
 
 function designWithLayers(
@@ -160,7 +276,7 @@ function designWithLayers(
   patch: Partial<ClientStoreProductDesign> = {}
 ): ClientStoreProductDesign {
   const primary = syncPrimaryFromLayers(layers);
-  return {
+  const next: ClientStoreProductDesign = {
     ...design,
     ...patch,
     artLayers: toStoreArtLayers(layers),
@@ -170,6 +286,7 @@ function designWithLayers(
     transform: primary.transform || design.transform || defaultTransform(),
     updatedAt: new Date().toISOString(),
   };
+  return withSyncedViewArt(next);
 }
 
 export type StoreProductDesignStudioHandle = {
@@ -253,6 +370,11 @@ export const StoreProductDesignStudio = forwardRef<
     artLayers[artLayers.length - 1] ||
     null;
   const hasArtwork = artLayersForCompose(artLayers).length > 0;
+  // Save/apply must cover every face with art on this color — not only the
+  // Front/Back toggle currently on screen.
+  const otherBlankView: BlankView = blankView === "front" ? "back" : "front";
+  const hasAnyViewArtwork =
+    hasArtwork || viewArtComposable(design.viewArt?.[otherBlankView]);
 
   const activeVariant =
     enabledVariants.find((variant) => variant.id === activeVariantId) ||
@@ -293,9 +415,10 @@ export const StoreProductDesignStudio = forwardRef<
 
   /** Never call parent setters inside a React state updater. */
   const commitDesign = (next: ClientStoreProductDesign) => {
-    designRef.current = next;
-    setDesign(next);
-    onDesignChange(next);
+    const synced = withSyncedViewArt(next);
+    designRef.current = synced;
+    setDesign(synced);
+    onDesignChange(synced);
   };
 
   const patchDesign = (patch: Partial<ClientStoreProductDesign>) => {
@@ -339,22 +462,25 @@ export const StoreProductDesignStudio = forwardRef<
   const handleArtUpload = async (file: File | null) => {
     if (!file) return;
     if (!isImageUpload(file)) {
-      onError("Upload a PNG, JPG, or WebP artwork file.");
+      onError("Upload a PNG, JPG, WebP, or SVG artwork file.");
       return;
     }
     onError(null);
     const dataUrl = await readImagePreviewDataUrl(file);
     if (!dataUrl.previewUrl) {
-      onError("Could not read that artwork.");
+      onError(dataUrl.error || "Could not read that artwork.");
       return;
     }
     // Honor the Placement dropdown currently shown (e.g. Front left chest)
     // instead of silently dropping art in the center.
     const placementTransform = resolvePlacementTransform();
+    const pasted = /^pasted-artwork/i.test(file.name);
     const layer = createArtLayer(
       dataUrl.previewUrl,
       placementTransform,
-      file.name.replace(/\.[^.]+$/, "") || "Artwork"
+      pasted
+        ? "Pasted artwork"
+        : file.name.replace(/\.[^.]+$/, "") || "Artwork"
     );
     const currentLayers = normalizeArtLayers(designRef.current);
     const next = [...currentLayers, layer];
@@ -365,8 +491,18 @@ export const StoreProductDesignStudio = forwardRef<
     patchLayers(next, presetPatch);
     setSelectedLayerId(layer.id);
     setEditImageOpen(true);
-    setMessage(null);
+    setMessage(
+      pasted
+        ? "Artwork pasted onto the mockup. Adjust size and placement, then save."
+        : null
+    );
   };
+
+  useArtworkClipboardPaste({
+    enabled: !editImageOpen && !pickArtworkOpen && !pendingApplyPrompt,
+    onImageFile: (file) => handleArtUpload(file),
+    onNoImage: (message) => onError(message),
+  });
 
   const handlePickLibraryArtwork = (
     layers: DesignMockupArtLayer[],
@@ -497,22 +633,52 @@ export const StoreProductDesignStudio = forwardRef<
 
   const switchBlankView = (view: BlankView) => {
     if (view === blankView) return;
+    // Stash the current face's artwork, then load the other face's stack so
+    // front and back stay independent (Canva-style separate artboards).
+    const current = withSyncedViewArt({
+      ...designRef.current,
+      blankView,
+    });
+    const nextArt =
+      current.viewArt?.[view] || emptyViewArt(current.stageMode);
+    const next = designFromViewArt(current, view, nextArt);
+    const nextLayers = normalizeArtLayers(next);
     setBlankView(view);
-    patchDesign({ blankView: view });
+    setSelectedLayerId(nextLayers[nextLayers.length - 1]?.id ?? null);
+    setEditImageOpen(false);
+    setMessage(
+      view === "back"
+        ? "Editing the back — artwork here is separate from the front."
+        : "Editing the front — artwork here is separate from the back."
+    );
+    commitDesign(withSyncedViewArt(next));
   };
 
-  const composeForVariant = async (
-    variant: ClientStoreColorVariant
+  /** Stash the on-screen face into viewArt before multi-face export. */
+  const syncActiveViewArt = (): ClientStoreProductDesign => {
+    const synced = withSyncedViewArt({
+      ...designRef.current,
+      blankView,
+    });
+    designRef.current = synced;
+    setDesign(synced);
+    onDesignChange(synced);
+    return synced;
+  };
+
+  const composeViewForVariant = async (
+    variant: ClientStoreColorVariant,
+    view: BlankView,
+    art: ClientStoreViewArt
   ): Promise<string> => {
-    // Compose from the latest committed design so save never uses a stale
-    // centered transform after the user dragged or picked a placement.
-    const current = designRef.current;
-    let layers = normalizeArtLayers(current);
+    const viewSlot = VIEW_SLOT[view];
+    const stageMode = art.stageMode === "color" ? "color" : "garment";
+    let layers = normalizeArtLayers(art);
     const preset =
-      current.stageMode === "color"
+      stageMode === "color"
         ? null
-        : placements.find((entry) => entry.id === current.placementPresetId) ||
-          activePreset ||
+        : placements.find((entry) => entry.id === art.placementPresetId) ||
+          (view === blankView ? activePreset : null) ||
           null;
     // Safety net: Placement says left chest (etc.) but layer transform is still
     // the stock center default — honor the preset so the export matches the UI.
@@ -525,44 +691,146 @@ export const StoreProductDesignStudio = forwardRef<
           changed = true;
           return { ...layer, transform: presetTransform };
         });
-        if (changed) {
+        if (changed && view === blankView) {
           commitDesign(designWithLayers(designRef.current, layers));
         }
       }
     }
     const selected =
-      layers.find((layer) => layer.id === selectedLayerId) ||
+      (view === blankView
+        ? layers.find((layer) => layer.id === selectedLayerId)
+        : null) ||
       layers[layers.length - 1] ||
       null;
     const transform =
       selected?.transform ||
-      current.transform ||
+      art.transform ||
       (preset ? transformFromPreset(preset) : defaultTransform());
     const composed = await composeDesignMockup({
       blankImageUrl:
-        current.stageMode === "color"
+        stageMode === "color"
           ? undefined
-          : blankSourceFor(variant, slot),
+          : blankSourceFor(variant, viewSlot),
       blankColorHex: resolveVariantHex(variant),
-      stageMode: current.stageMode === "color" ? "color" : "garment",
+      stageMode,
       applyColorOverlay: false,
-      artworkUrl: activeLayerUrl(selected) || current.artworkUrl,
+      artworkUrl: activeLayerUrl(selected) || art.artworkUrl,
       transform,
       artworkLayers: artLayersForCompose(layers),
+      // Export sharper than the live 720 stage so storefront logos stay clear.
+      size: STORE_MOCKUP_EXPORT_SIZE,
     });
     return compressStoreMockupDataUrl(composed);
   };
 
+  /** Compose then sharpen — used by Save and apply so published mockups stay crisp. */
+  const composeAndClarifyView = async (
+    variant: ClientStoreColorVariant,
+    view: BlankView,
+    art: ClientStoreViewArt
+  ): Promise<string> => {
+    const compressed = await composeViewForVariant(variant, view, art);
+    try {
+      const enhanced = await enhanceMockupClarity(compressed);
+      return enhanced.dataUrl;
+    } catch {
+      return compressed;
+    }
+  };
+
+  /** One-click: compose the current face, sharpen it, and write the mockup slot. */
+  const handleMakeClearer = async () => {
+    if (!activeVariant) return;
+    if (!hasAnyViewArtwork) {
+      onError("Add artwork before making the image clearer.");
+      return;
+    }
+    setBusy("Making clearer…");
+    onError(null);
+    setMessage(null);
+    try {
+      const snapshot = syncActiveViewArt();
+      const art = snapshot.viewArt?.[blankView];
+      if (!viewArtComposable(art)) {
+        onError(
+          `Add artwork on the ${blankView} before making this view clearer.`
+        );
+        return;
+      }
+      const enhancedUrl = await composeAndClarifyView(
+        activeVariant,
+        blankView,
+        art!
+      );
+      const viewSlot = VIEW_SLOT[blankView];
+      const nextVariant: ClientStoreColorVariant = {
+        ...activeVariant,
+        blankMockupUrls: recordBlank(activeVariant, viewSlot),
+        mockupUrls: setMockupSlot(
+          activeVariant.mockupUrls || [],
+          viewSlot,
+          enhancedUrl
+        ),
+      };
+      onVariantsChange(
+        variants.map((variant) =>
+          variant.id === activeVariant.id ? nextVariant : variant
+        )
+      );
+      setMessage(
+        `Made the ${blankView} mockup clearer for ${activeVariant.name}.`
+      );
+    } catch {
+      onError("Could not make this mockup clearer.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const applyToVariant = async (
-    variant: ClientStoreColorVariant
-  ): Promise<{ variant: ClientStoreColorVariant; composedPreviewUrl: string }> => {
-    const composed = await composeForVariant(variant);
+    variant: ClientStoreColorVariant,
+    designSnapshot: ClientStoreProductDesign
+  ): Promise<{
+    variant: ClientStoreColorVariant;
+    composedPreviewUrl: string;
+    appliedViews: BlankView[];
+  }> => {
+    let mockupUrls = [...(variant.mockupUrls || [])];
+    let blankMockupUrls = variant.blankMockupUrls
+      ? [...variant.blankMockupUrls]
+      : undefined;
+    const appliedViews: BlankView[] = [];
+    let preview = "";
+
+    for (const view of BLANK_VIEWS) {
+      const art = designSnapshot.viewArt?.[view];
+      if (!viewArtComposable(art)) continue;
+      const composed = await composeAndClarifyView(variant, view, art!);
+      const viewSlot = VIEW_SLOT[view];
+      blankMockupUrls = recordBlank(
+        {
+          ...variant,
+          blankMockupUrls,
+          mockupUrls,
+        },
+        viewSlot
+      );
+      mockupUrls = setMockupSlot(mockupUrls, viewSlot, composed);
+      appliedViews.push(view);
+      if (view === blankView || !preview) preview = composed;
+    }
+
+    if (!appliedViews.length) {
+      throw new Error("No artwork to apply on front or back.");
+    }
+
     return {
-      composedPreviewUrl: composed,
+      composedPreviewUrl: preview,
+      appliedViews,
       variant: {
         ...variant,
-        blankMockupUrls: recordBlank(variant, slot),
-        mockupUrls: setMockupSlot(variant.mockupUrls || [], slot, composed),
+        blankMockupUrls,
+        mockupUrls,
       },
     };
   };
@@ -597,7 +865,7 @@ export const StoreProductDesignStudio = forwardRef<
 
   const handleSaveActive = async (options?: { closeAfter?: boolean }) => {
     if (!activeVariant) return false;
-    if (!hasArtwork) {
+    if (!hasAnyViewArtwork) {
       onError("Upload artwork before saving.");
       return false;
     }
@@ -605,22 +873,22 @@ export const StoreProductDesignStudio = forwardRef<
     onError(null);
     setMessage(null);
     try {
-      const { variant: updated, composedPreviewUrl } =
-        await applyToVariant(activeVariant);
+      const snapshot = syncActiveViewArt();
+      const { variant: updated, composedPreviewUrl, appliedViews } =
+        await applyToVariant(activeVariant, snapshot);
       onVariantsChange(
         variants.map((variant) =>
           variant.id === activeVariant.id ? updated : variant
         )
       );
+      const viewsLabel = describeAppliedViews(appliedViews);
       try {
         await syncToDesignLibrary(composedPreviewUrl);
         setMessage(
-          `Saved the ${blankView} mockup for ${activeVariant.name} and Design Studio.`
+          `Saved the ${viewsLabel} for ${activeVariant.name} and Design Studio.`
         );
       } catch (err) {
-        setMessage(
-          `Saved the ${blankView} mockup for ${activeVariant.name}.`
-        );
+        setMessage(`Saved the ${viewsLabel} for ${activeVariant.name}.`);
         onError(
           err instanceof Error
             ? err.message
@@ -638,7 +906,7 @@ export const StoreProductDesignStudio = forwardRef<
   };
 
   const handleApplyAll = async (options?: { closeAfter?: boolean }) => {
-    if (!hasArtwork) {
+    if (!hasAnyViewArtwork) {
       onError("Upload artwork before applying.");
       return false;
     }
@@ -646,12 +914,15 @@ export const StoreProductDesignStudio = forwardRef<
     onError(null);
     setMessage(null);
     try {
+      const snapshot = syncActiveViewArt();
       const enabledIds = new Set(enabledVariants.map((variant) => variant.id));
       const updates = new Map<string, ClientStoreColorVariant>();
       let preview: string | undefined;
+      let appliedViews: BlankView[] = [];
       for (const variant of enabledVariants) {
-        const result = await applyToVariant(variant);
+        const result = await applyToVariant(variant, snapshot);
         updates.set(variant.id, result.variant);
+        appliedViews = result.appliedViews;
         if (variant.id === activeVariant?.id || !preview) {
           preview = result.composedPreviewUrl;
         }
@@ -663,18 +934,19 @@ export const StoreProductDesignStudio = forwardRef<
             : variant
         )
       );
+      const viewsLabel = describeAppliedViews(appliedViews);
       try {
         await syncToDesignLibrary(preview);
         setMessage(
-          `Applied to ${enabledVariants.length} color${
+          `Applied ${viewsLabel} to ${enabledVariants.length} color${
             enabledVariants.length === 1 ? "" : "s"
-          } on the ${blankView} and saved to Design Studio.`
+          } and saved to Design Studio.`
         );
       } catch (err) {
         setMessage(
-          `Applied to ${enabledVariants.length} color${
+          `Applied ${viewsLabel} to ${enabledVariants.length} color${
             enabledVariants.length === 1 ? "" : "s"
-          } on the ${blankView}.`
+          }.`
         );
         onError(
           err instanceof Error
@@ -693,7 +965,7 @@ export const StoreProductDesignStudio = forwardRef<
   };
 
   const requestSaveWithScopePrompt = (source: "header" | "save-color") => {
-    if (!hasArtwork) {
+    if (!hasAnyViewArtwork) {
       onError("Upload artwork before saving.");
       return;
     }
@@ -708,21 +980,21 @@ export const StoreProductDesignStudio = forwardRef<
     ref,
     () => ({
       saveAndApply: () => requestSaveWithScopePrompt("header"),
-      canSave: hasArtwork && !busy,
+      canSave: hasAnyViewArtwork && !busy,
       busy: Boolean(busy),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- handlers close over latest state
-    [hasArtwork, busy, enabledVariants.length, activeVariant?.id, blankView]
+    [hasAnyViewArtwork, busy, enabledVariants.length, activeVariant?.id, blankView]
   );
 
   const onSaveStateChangeRef = useRef(onSaveStateChange);
   onSaveStateChangeRef.current = onSaveStateChange;
   useEffect(() => {
     onSaveStateChangeRef.current?.({
-      canSave: hasArtwork && !busy,
+      canSave: hasAnyViewArtwork && !busy,
       busy: Boolean(busy),
     });
-  }, [hasArtwork, busy]);
+  }, [hasAnyViewArtwork, busy]);
 
   if (enabledVariants.length === 0) {
     return (
@@ -788,8 +1060,9 @@ export const StoreProductDesignStudio = forwardRef<
               {activeVariant?.name || "Design"}
             </h2>
             <p className={cn("mt-0.5", dashboardTaskDetailClass)}>
-              Upload artwork, clean the background, position it, then save or
-              apply to all colors.
+              Paste artwork from Illustrator or Canva (⌘V / Ctrl+V), upload a
+              file, clean the background, position it, then save or apply to all
+              colors.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -797,7 +1070,7 @@ export const StoreProductDesignStudio = forwardRef<
               type="button"
               variant="outline"
               className={cn(dashboardControlClass, "h-9")}
-              disabled={Boolean(busy) || !hasArtwork}
+              disabled={Boolean(busy) || !hasAnyViewArtwork}
               onClick={() => requestSaveWithScopePrompt("save-color")}
             >
               {busy === "Saving mockup…" ? (
@@ -808,7 +1081,7 @@ export const StoreProductDesignStudio = forwardRef<
             <Button
               type="button"
               className={cn(dashboardPrimaryButtonClass, "h-9")}
-              disabled={Boolean(busy) || !hasArtwork}
+              disabled={Boolean(busy) || !hasAnyViewArtwork}
               onClick={() => void handleApplyAll({ closeAfter: true })}
             >
               {busy === "Applying to all colors…" ? (
@@ -832,6 +1105,7 @@ export const StoreProductDesignStudio = forwardRef<
               selectedLayerId={selectedLayerId}
               onSelectLayer={setSelectedLayerId}
               onChangeTransform={handleChangeLayerTransform}
+              onArtworkFile={(file) => handleArtUpload(file)}
               className="max-w-[min(100%,720px)]"
             />
           </div>
@@ -891,7 +1165,8 @@ export const StoreProductDesignStudio = forwardRef<
                   ))}
                 </div>
                 <p className={dashboardTaskDetailClass}>
-                  Front saves to the first mockup slot, back to the second.
+                  Front and back are separate designs. Art on the front stays on
+                  the front; the back has its own artwork.
                 </p>
               </div>
             ) : null}
@@ -954,7 +1229,7 @@ export const StoreProductDesignStudio = forwardRef<
               <input
                 ref={artInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
                 className="hidden"
                 onChange={(event) => {
                   void handleArtUpload(event.target.files?.[0] ?? null);
@@ -972,6 +1247,10 @@ export const StoreProductDesignStudio = forwardRef<
                 <Upload className="size-3.5" />
                 {hasArtwork ? "Add artwork layer" : "Upload artwork"}
               </Button>
+              <p className={dashboardTaskDetailClass}>
+                Tip: copy art in Illustrator/Canva, then press ⌘V / Ctrl+V here
+                — no need to save a file first.
+              </p>
               <Button
                 type="button"
                 variant="outline"
@@ -996,6 +1275,25 @@ export const StoreProductDesignStudio = forwardRef<
                 >
                   <Pencil className="size-3.5" />
                   Edit image
+                </Button>
+              ) : null}
+              {hasAnyViewArtwork ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={Boolean(busy)}
+                  className={cn(
+                    dashboardControlClass,
+                    "h-10 w-full justify-center"
+                  )}
+                  onClick={() => void handleMakeClearer()}
+                >
+                  {busy === "Making clearer…" ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="size-3.5" />
+                  )}
+                  Make clearer
                 </Button>
               ) : null}
               {detectedPmsNote ? (

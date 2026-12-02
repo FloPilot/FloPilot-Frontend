@@ -44,6 +44,7 @@ export function DesignStudioArtStage({
   selectedLayerId,
   onSelectLayer,
   onChangeTransform,
+  onArtworkFile,
   className,
 }: {
   blankImageUrl?: string;
@@ -57,6 +58,8 @@ export function DesignStudioArtStage({
     layerId: string,
     partial: Partial<StageTransform>
   ) => void;
+  /** Drop (or stage-targeted paste UX) artwork onto the mockup. */
+  onArtworkFile?: (file: File) => void | Promise<void>;
   /** Overrides the default max stage width (e.g. larger mockup builder). */
   className?: string;
 }) {
@@ -66,6 +69,7 @@ export function DesignStudioArtStage({
   const [composingBase, setComposingBase] = useState(false);
   const [artAspect, setArtAspect] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [dropActive, setDropActive] = useState(false);
 
   const isColorStage = stageMode === "color";
   const selectedLayer =
@@ -215,7 +219,8 @@ export function DesignStudioArtStage({
         ref={stageRef}
         className={cn(
           dashboardInsetSurfaceClass,
-          "relative aspect-square w-full touch-none overflow-hidden rounded-lg"
+          "relative aspect-square w-full touch-none overflow-hidden rounded-lg",
+          dropActive && "ring-2 ring-[#2c6ecb] ring-offset-2"
         )}
         style={{
           backgroundColor:
@@ -226,6 +231,43 @@ export function DesignStudioArtStage({
         onPointerDown={() => {
           if (dragRef.current) return;
           onSelectLayer(null);
+        }}
+        onDragEnter={(event) => {
+          if (!onArtworkFile) return;
+          if (![...event.dataTransfer.types].includes("Files")) return;
+          event.preventDefault();
+          setDropActive(true);
+        }}
+        onDragOver={(event) => {
+          if (!onArtworkFile) return;
+          if (![...event.dataTransfer.types].includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setDropActive(true);
+        }}
+        onDragLeave={(event) => {
+          if (!onArtworkFile) return;
+          if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+          setDropActive(false);
+        }}
+        onDrop={(event) => {
+          if (!onArtworkFile) return;
+          event.preventDefault();
+          setDropActive(false);
+          void (async () => {
+            const { imageFileFromDataTransfer } = await import(
+              "@/lib/clipboard-image"
+            );
+            const file = await imageFileFromDataTransfer(event.dataTransfer);
+            if (file) {
+              setError(null);
+              await onArtworkFile(file);
+            } else {
+              setError(
+                "Drop a PNG, JPG, WebP, or SVG artwork file onto the mockup."
+              );
+            }
+          })();
         }}
       >
         {basePreviewUrl ? (
@@ -314,6 +356,14 @@ export function DesignStudioArtStage({
           </div>
         ) : null}
 
+        {dropActive ? (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-[#2c6ecb]/12">
+            <p className="rounded-md bg-white px-3 py-1.5 text-[12px] font-semibold text-[#2c6ecb] shadow-sm">
+              Drop artwork to place on mockup
+            </p>
+          </div>
+        ) : null}
+
         {!composingBase && selectedLayer ? (
           <p className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-white/90 px-2 py-1 text-[11px] font-medium text-[#616161]">
             Drag to move · corner handles to resize · click blank to deselect
@@ -321,6 +371,10 @@ export function DesignStudioArtStage({
         ) : !composingBase && layers.length > 0 ? (
           <p className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-white/90 px-2 py-1 text-[11px] font-medium text-[#616161]">
             Select a layer to edit placement
+          </p>
+        ) : !composingBase && onArtworkFile ? (
+          <p className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-md bg-white/90 px-2 py-1 text-[11px] font-medium text-[#616161]">
+            Paste artwork (⌘V / Ctrl+V) · drop a file · or upload
           </p>
         ) : null}
       </div>

@@ -62,8 +62,19 @@ export type ClientStoreDesignArtLayer = {
   label?: string;
 };
 
+/** Artwork stack for one garment face (front or back). */
+export type ClientStoreViewArt = {
+  artLayers?: ClientStoreDesignArtLayer[];
+  artworkUrl?: string;
+  artworkCleanUrl?: string;
+  backgroundRemoved?: boolean;
+  transform?: ClientStoreDesignTransform;
+  placementPresetId?: string;
+  stageMode?: "garment" | "color";
+};
+
 export type ClientStoreProductDesign = {
-  /** Preferred multi-layer artwork stack (bottom → top). */
+  /** Preferred multi-layer artwork stack (bottom → top) for the active blankView. */
   artLayers?: ClientStoreDesignArtLayer[];
   artworkUrl?: string;
   artworkCleanUrl?: string;
@@ -72,6 +83,14 @@ export type ClientStoreProductDesign = {
   stageMode?: "garment" | "color";
   /** Which mockup slot the studio last edited (front = 0, back = 1). */
   blankView?: "front" | "back";
+  /**
+   * Independent artwork per garment face. Front and back are separate designs —
+   * art placed on the front must not appear on the back (and vice versa).
+   */
+  viewArt?: {
+    front?: ClientStoreViewArt;
+    back?: ClientStoreViewArt;
+  };
   transform: ClientStoreDesignTransform;
   placementPresetId?: string;
   updatedAt?: string;
@@ -184,13 +203,29 @@ export type ClientStoreProduct = {
   allowBackorder?: boolean;
   /** Warehouse on-hand levels keyed by color variant id + size. */
   inventoryLevels?: ClientStoreInventoryLevel[];
+  /**
+   * When true and the product has multiple enabled colors, the public
+   * storefront lists each color as its own product card. Cart/orders still
+   * use the same productId + color (no duplicated products in the catalog).
+   */
+  listColorsSeparately?: boolean;
   sortOrder: number;
   enabled: boolean;
 };
 
+/** How sale-store orders are fulfilled for shipping. */
+export type ClientStoreShippingMode =
+  | "direct_to_customer"
+  | "bulk_ship_pickup";
+
 export type ClientStoreSettings = {
   collectEmail: boolean;
   collectPhone: boolean;
+  /**
+   * direct_to_customer = collect shopper ship-to address
+   * bulk_ship_pickup = no address (shop ships bulk / pickup)
+   */
+  shippingMode?: ClientStoreShippingMode;
   collectShippingAddress: boolean;
   orderInstructions?: string;
   /** Prompt shown on review storefronts. */
@@ -449,6 +484,16 @@ export type PublicClientStoreProduct = {
   fulfillmentMode?: ClientStoreFulfillmentMode;
   allowBackorder?: boolean;
   inventoryLevels?: ClientStoreInventoryLevel[];
+  /** See ClientStoreProduct.listColorsSeparately. */
+  listColorsSeparately?: boolean;
+};
+
+/** One storefront grid card — either a whole product or one locked color. */
+export type StorefrontCatalogEntry = {
+  key: string;
+  product: PublicClientStoreProduct;
+  /** When set, this card represents that color only. */
+  lockedColor?: string;
 };
 
 export type ClientStoreEmployee = {
@@ -514,6 +559,8 @@ export type PublicClientStore = {
   paymentsEnabled?: boolean;
   /** FloPilot take-rate on paid checkouts (informational; not charged to shopper) */
   platformFeePercent?: number | null;
+  /** Platform publishable key for on-page Elements (Connect uses stripeAccount separately). */
+  stripePublishableKey?: string | null;
   settings: ClientStoreSettings;
   products: PublicClientStoreProduct[];
   theme?: import("./client-store-theme").ClientStoreTheme;
@@ -897,11 +944,13 @@ export function clientStoreReviewPhaseLabel(
  * can be browsed end-to-end inside the staff preview chrome.
  */
 export function clientStoreToPublicPreview(
-  store: ClientStore
+  store: ClientStore,
+  options: { paymentsEnabled?: boolean } = {}
 ): PublicClientStore {
   const mode = store.mode === "review" || store.mode === "show" ? store.mode : "order";
   const showPrices =
     mode === "order" ? true : store.settings?.showPrices === true;
+  const paymentsEnabled = options.paymentsEnabled === true;
 
   return {
     shareId: store.shareId,
@@ -926,13 +975,20 @@ export function clientStoreToPublicPreview(
     unlocked: true,
     isOpen: true,
     closedReason: null,
-    paymentsEnabled: false,
+    paymentsEnabled,
     settings: {
       ...store.settings,
       showPrices,
       collectEmail: store.settings?.collectEmail !== false,
       collectPhone: store.settings?.collectPhone === true,
-      collectShippingAddress: store.settings?.collectShippingAddress === true,
+      shippingMode:
+        store.settings?.shippingMode === "direct_to_customer" ||
+        store.settings?.collectShippingAddress === true
+          ? "direct_to_customer"
+          : "bulk_ship_pickup",
+      collectShippingAddress:
+        store.settings?.shippingMode === "direct_to_customer" ||
+        store.settings?.collectShippingAddress === true,
       requireEmployeeAccess: false,
     },
     products: (store.products || [])
@@ -974,6 +1030,7 @@ export function clientStoreToPublicPreview(
         fulfillmentMode: product.fulfillmentMode,
         allowBackorder: product.allowBackorder,
         inventoryLevels: product.inventoryLevels,
+        listColorsSeparately: product.listColorsSeparately === true,
       })),
     theme: store.theme,
     voteSummary: store.voteSummary,
@@ -1139,6 +1196,40 @@ function extractShareTokenFromUrl(shareUrl?: string): string | undefined {
     if (match?.[1]) return decodeURIComponent(match[1]);
   }
   return undefined;
+}
+
+/**
+ * Expand products for public grids: multi-color products with
+ * listColorsSeparately become one card per enabled color.
+ */
+export function expandStorefrontCatalog(
+  products: PublicClientStoreProduct[]
+): StorefrontCatalogEntry[] {
+  const entries: StorefrontCatalogEntry[] = [];
+  for (const product of products) {
+    const variants = getEnabledColorVariants(product);
+    if (product.listColorsSeparately === true && variants.length > 1) {
+      for (const variant of variants) {
+        entries.push({
+          key: `${product.id}::${variant.name}`,
+          product,
+          lockedColor: variant.name,
+        });
+      }
+      continue;
+    }
+    entries.push({ key: product.id, product });
+  }
+  return entries;
+}
+
+export function getStorefrontListingTitle(
+  product: Pick<PublicClientStoreProduct, "name">,
+  lockedColor?: string
+): string {
+  const color = (lockedColor || "").trim();
+  if (!color) return product.name;
+  return `${product.name} — ${color}`;
 }
 
 export function getEnabledColorVariants(
@@ -1350,6 +1441,40 @@ export function duplicateClientStoreProduct(
             id: `layer-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
             transform: { ...layer.transform },
           })),
+          viewArt: product.design.viewArt
+            ? {
+                front: product.design.viewArt.front
+                  ? {
+                      ...product.design.viewArt.front,
+                      transform: product.design.viewArt.front.transform
+                        ? { ...product.design.viewArt.front.transform }
+                        : undefined,
+                      artLayers: product.design.viewArt.front.artLayers?.map(
+                        (layer) => ({
+                          ...layer,
+                          id: `layer-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
+                          transform: { ...layer.transform },
+                        })
+                      ),
+                    }
+                  : undefined,
+                back: product.design.viewArt.back
+                  ? {
+                      ...product.design.viewArt.back,
+                      transform: product.design.viewArt.back.transform
+                        ? { ...product.design.viewArt.back.transform }
+                        : undefined,
+                      artLayers: product.design.viewArt.back.artLayers?.map(
+                        (layer) => ({
+                          ...layer,
+                          id: `layer-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
+                          transform: { ...layer.transform },
+                        })
+                      ),
+                    }
+                  : undefined,
+              }
+            : undefined,
           transform: { ...product.design.transform },
           // New product copy should get its own library file on next save.
           libraryDesignId: undefined,

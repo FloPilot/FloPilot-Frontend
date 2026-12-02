@@ -65,9 +65,11 @@ import type {
 } from "@/lib/client-stores";
 import {
   clientStoreReviewPhase,
+  expandStorefrontCatalog,
   getEnabledColorVariants,
   getMockupsForColor,
   getPrimaryMockupUrl,
+  getStorefrontListingTitle,
 } from "@/lib/client-stores";
 import {
   CUSTOMER_ACCENT_OPTIONS,
@@ -289,6 +291,7 @@ function ReviewProductDetail({
   votingBusyKey,
   voteError,
   hideBack = false,
+  initialColor,
   onBack,
   onDecide,
   onNoteChange,
@@ -305,6 +308,8 @@ function ReviewProductDetail({
   votingBusyKey: string | null;
   voteError?: string | null;
   hideBack?: boolean;
+  /** Prefill from a color-breakout catalog card. */
+  initialColor?: string | null;
   onBack: () => void;
   onDecide: (
     color: string,
@@ -314,8 +319,25 @@ function ReviewProductDetail({
   onNoteChange: (color: string, note: string) => void;
   onVote: (color: string, vote: ClientStoreReviewVote) => void;
 }) {
-  const colors = reviewColorOptions(product);
-  const [color, setColor] = useState(colors[0]?.name || "");
+  const allColors = reviewColorOptions(product);
+  const lockColor =
+    product.listColorsSeparately === true && Boolean(initialColor);
+  const colors =
+    lockColor && initialColor
+      ? allColors.filter(
+          (row) => row.name.toLowerCase() === initialColor.toLowerCase()
+        )
+      : allColors;
+  const [color, setColor] = useState(
+    () =>
+      colors.find(
+        (row) =>
+          initialColor &&
+          row.name.toLowerCase() === initialColor.toLowerCase()
+      )?.name ||
+      colors[0]?.name ||
+      ""
+  );
   const activeKey = reviewDecisionKey(product.id, color);
   const activeDecision = decisions[activeKey] || undefined;
   const activeVote = myVotes[activeKey];
@@ -332,9 +354,17 @@ function ReviewProductDetail({
   const busy = votingBusyKey === activeKey;
 
   useEffect(() => {
-    setColor(colors[0]?.name || "");
+    const next =
+      colors.find(
+        (row) =>
+          initialColor &&
+          row.name.toLowerCase() === initialColor.toLowerCase()
+      )?.name ||
+      colors[0]?.name ||
+      "";
+    setColor(next);
     setMockupIndex(0);
-  }, [product.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [product.id, initialColor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setLocalNote(activeDecision?.note || "");
@@ -645,7 +675,7 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const scrollPaneRef = useRef<HTMLDivElement | null>(null);
-  const { selected, selectProduct } = useStorefrontProductNav(
+  const { selected, selectedColor, selectProduct } = useStorefrontProductNav(
     store?.products || [],
     scrollPaneRef
   );
@@ -753,7 +783,9 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
 
   const collectionProducts = useMemo(() => {
     if (!activeCollection || !store) return [];
-    return resolveCollectionProducts(activeCollection, store.products);
+    return expandStorefrontCatalog(
+      resolveCollectionProducts(activeCollection, store.products)
+    );
   }, [activeCollection, store]);
 
   const load = useCallback(
@@ -1150,6 +1182,7 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
               myVotes={myVotes}
               voteTotals={voteTotals}
               accentHex={accentHex}
+              initialColor={selectedColor}
               showPrices={showPrices}
               brandFallback={store.company || store.customerName}
               votingBusyKey={votingBusyKey}
@@ -1193,36 +1226,51 @@ export function PublicReviewStorefrontView({ token }: { token: string }) {
               </p>
             ) : (
               <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 sm:gap-x-6 lg:grid-cols-4">
-                {collectionProducts.map((product) => (
-                  <button
-                    key={product.id}
-                    type="button"
-                    onClick={() => selectProduct(product)}
-                    className="group text-left"
-                  >
-                    <StoreProductCardMedia
-                      product={product}
-                      className="shadow-[0_4px_16px_rgba(26,26,26,0.06)]"
-                    />
-                    <p className="mt-3 text-[13px] font-medium leading-snug text-[#303030]">
-                      {product.name}
-                    </p>
-                    {[product.brand, product.color].filter(Boolean).join(" · ") ? (
-                      <p className="mt-1 text-[12px] text-[#8a8a8a]">
-                        {[product.brand, product.color]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    ) : null}
-                    <StoreProductCommerceMeta product={product} />
-                    {showPrices && product.sellPrice != null ? (
-                      <StoreProductPriceLabel
-                        product={product}
-                        className="mt-1.5 text-[13px] font-semibold text-[#303030]"
+                {collectionProducts.map((entry) => {
+                  const title = getStorefrontListingTitle(
+                    entry.product,
+                    entry.lockedColor
+                  );
+                  const subtitle = [
+                    entry.product.brand,
+                    entry.lockedColor || entry.product.color,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      onClick={() =>
+                        selectProduct(entry.product, {
+                          color: entry.lockedColor,
+                        })
+                      }
+                      className="group text-left"
+                    >
+                      <StoreProductCardMedia
+                        product={entry.product}
+                        colorName={entry.lockedColor}
+                        className="shadow-[0_4px_16px_rgba(26,26,26,0.06)]"
                       />
-                    ) : null}
-                  </button>
-                ))}
+                      <p className="mt-3 text-[13px] font-medium leading-snug text-[#303030]">
+                        {title}
+                      </p>
+                      {subtitle ? (
+                        <p className="mt-1 text-[12px] text-[#8a8a8a]">
+                          {subtitle}
+                        </p>
+                      ) : null}
+                      <StoreProductCommerceMeta product={entry.product} />
+                      {showPrices && entry.product.sellPrice != null ? (
+                        <StoreProductPriceLabel
+                          product={entry.product}
+                          className="mt-1.5 text-[13px] font-semibold text-[#303030]"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </main>

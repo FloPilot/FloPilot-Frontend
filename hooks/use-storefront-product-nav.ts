@@ -9,7 +9,9 @@ import {
 } from "react";
 
 const PRODUCT_PARAM = "product";
+const COLOR_PARAM = "color";
 const HISTORY_KEY = "clientStoreProductId";
+const HISTORY_COLOR_KEY = "clientStoreProductColor";
 
 type ProductLike = { id: string };
 
@@ -19,12 +21,21 @@ type SelectOptions = {
    * replace: update URL in place (nav links / programmatic clear).
    */
   historyMode?: "auto" | "replace";
+  /** Lock PDP to this color (color-breakout listings). */
+  color?: string | null;
 };
 
-function productUrl(productId: string | null): string {
+function productUrl(productId: string | null, color?: string | null): string {
   const url = new URL(window.location.href);
-  if (productId) url.searchParams.set(PRODUCT_PARAM, productId);
-  else url.searchParams.delete(PRODUCT_PARAM);
+  if (productId) {
+    url.searchParams.set(PRODUCT_PARAM, productId);
+    const trimmed = (color || "").trim();
+    if (trimmed) url.searchParams.set(COLOR_PARAM, trimmed);
+    else url.searchParams.delete(COLOR_PARAM);
+  } else {
+    url.searchParams.delete(PRODUCT_PARAM);
+    url.searchParams.delete(COLOR_PARAM);
+  }
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
@@ -32,17 +43,24 @@ function readProductIdFromUrl(): string | null {
   return new URLSearchParams(window.location.search).get(PRODUCT_PARAM);
 }
 
+function readColorFromUrl(): string | null {
+  const value = new URLSearchParams(window.location.search).get(COLOR_PARAM);
+  return value?.trim() || null;
+}
+
 /**
  * Product detail navigation for public client storefronts:
  * - Scrolls the storefront pane to the top when opening a product
  * - Restores list scroll when returning via back
  * - Uses history so the phone/browser back button returns to the catalog
+ * - Supports ?color= for list-colors-separately deep links
  */
 export function useStorefrontProductNav<T extends ProductLike>(
   products: T[],
   scrollRef: RefObject<HTMLElement | null>
 ) {
   const [selected, setSelectedState] = useState<T | null>(null);
+  const [selectedColor, setSelectedColor] = useState<string | null>(null);
   const listScrollTopRef = useRef(0);
   const hydratedRef = useRef(false);
   const productsRef = useRef(products);
@@ -66,8 +84,15 @@ export function useStorefrontProductNav<T extends ProductLike>(
   }, []);
 
   const applySelection = useCallback(
-    (product: T | null, { restoreListScroll = false } = {}) => {
+    (
+      product: T | null,
+      {
+        restoreListScroll = false,
+        color = null,
+      }: { restoreListScroll?: boolean; color?: string | null } = {}
+    ) => {
       setSelectedState(product);
+      setSelectedColor(product ? color?.trim() || null : null);
       const top = product
         ? 0
         : restoreListScroll
@@ -85,9 +110,11 @@ export function useStorefrontProductNav<T extends ProductLike>(
   const selectProduct = useCallback(
     (product: T | null, options?: SelectOptions) => {
       const historyMode = options?.historyMode || "auto";
+      const color = options?.color?.trim() || null;
 
       if (typeof window === "undefined") {
         setSelectedState(product);
+        setSelectedColor(product ? color : null);
         return;
       }
 
@@ -96,9 +123,12 @@ export function useStorefrontProductNav<T extends ProductLike>(
           listScrollTopRef.current =
             scrollRef.current?.scrollTop ?? window.scrollY;
         }
-        applySelection(product);
-        const path = productUrl(product.id);
-        const state = { [HISTORY_KEY]: product.id };
+        applySelection(product, { color });
+        const path = productUrl(product.id, color);
+        const state = {
+          [HISTORY_KEY]: product.id,
+          [HISTORY_COLOR_KEY]: color,
+        };
         if (
           historyMode === "replace" ||
           window.history.state?.[HISTORY_KEY]
@@ -128,14 +158,14 @@ export function useStorefrontProductNav<T extends ProductLike>(
     [applySelection, scrollRef, selected]
   );
 
-  // Hydrate from ?product= once products are available.
+  // Hydrate from ?product=&color= once products are available.
   useEffect(() => {
     if (hydratedRef.current || products.length === 0) return;
     hydratedRef.current = true;
     const id = readProductIdFromUrl();
     if (!id) return;
     const product = findProduct(id);
-    if (product) applySelection(product);
+    if (product) applySelection(product, { color: readColorFromUrl() });
   }, [products, findProduct, applySelection]);
 
   // Keep selection in sync when products reload (e.g. after password unlock).
@@ -156,11 +186,14 @@ export function useStorefrontProductNav<T extends ProductLike>(
     const onPopState = () => {
       const id = readProductIdFromUrl();
       const product = findProduct(id);
-      applySelection(product, { restoreListScroll: !product });
+      applySelection(product, {
+        restoreListScroll: !product,
+        color: product ? readColorFromUrl() : null,
+      });
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, [findProduct, applySelection]);
 
-  return { selected, selectProduct };
+  return { selected, selectedColor, selectProduct };
 }

@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Loader2, Plus, Search } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useSchedule } from "@/components/providers/schedule-provider";
 import { AddCustomerDialog } from "@/components/customers/add-customer-dialog";
 import { CustomerBrandMarkFromRecord } from "@/components/customers/customer-brand-mark";
+import { ConnectStripeForSaleStoreDialog } from "@/components/stores/connect-stripe-for-sale-store-dialog";
+import { StoreModePicker } from "@/components/stores/store-mode-picker";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,14 +19,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { createClientStore } from "@/lib/api";
+import { createClientStore, fetchPaymentIntegrations } from "@/lib/api";
 import type { ClientStore, ClientStoreMode } from "@/lib/client-stores";
-import { StoreModePicker } from "@/components/stores/store-mode-picker";
 import {
   applyClientStoreThemePreset,
   CLIENT_STORE_THEME_PRESETS,
 } from "@/lib/client-store-theme-presets";
 import type { NewCustomerInput } from "@/lib/customers";
+import { isStripeConnected } from "@/lib/payment-integrations";
 import type { Customer } from "@/types";
 import { cn } from "@/lib/utils";
 
@@ -70,6 +72,23 @@ export function CreateStoreDialog({
   const [presetId, setPresetId] = useState(DEFAULT_THEME_ID);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stripeReady, setStripeReady] = useState(false);
+  const [stripeStatusKnown, setStripeStatusKnown] = useState(false);
+  const [stripePromptOpen, setStripePromptOpen] = useState(false);
+  const [stripePromptDismissed, setStripePromptDismissed] = useState(false);
+  /** When true, dismissing the Stripe prompt continues to the theme step. */
+  const [advanceAfterStripePrompt, setAdvanceAfterStripePrompt] =
+    useState(false);
+
+  const maybePromptStripe = useCallback(
+    (nextMode: ClientStoreMode) => {
+      if (nextMode !== "order") return;
+      if (!stripeStatusKnown || stripeReady || stripePromptDismissed) return;
+      setAdvanceAfterStripePrompt(false);
+      setStripePromptOpen(true);
+    },
+    [stripePromptDismissed, stripeReady, stripeStatusKnown]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -84,7 +103,35 @@ export function CreateStoreDialog({
     setDescription("");
     setPresetId(DEFAULT_THEME_ID);
     setError(null);
+    setStripePromptOpen(false);
+    setStripePromptDismissed(false);
+    setAdvanceAfterStripePrompt(false);
+    setStripeStatusKnown(false);
   }, [open, presetCustomerId]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await getIdToken();
+        if (!token || cancelled) return;
+        const payments = await fetchPaymentIntegrations(token);
+        if (cancelled) return;
+        const stripe = payments.integrations?.find(
+          (entry) => entry.provider === "stripe"
+        );
+        setStripeReady(isStripeConnected(stripe));
+      } catch {
+        if (!cancelled) setStripeReady(false);
+      } finally {
+        if (!cancelled) setStripeStatusKnown(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [getIdToken, open]);
 
   const activeCustomers = useMemo(
     () => (customers || []).filter((customer) => !customer.archivedAt),
@@ -145,6 +192,8 @@ export function CreateStoreDialog({
     }
     setError(null);
     setStep(2);
+    // Default mode is Sale — prompt once when they reach store details.
+    maybePromptStripe(mode);
   };
 
   const goToTheme = () => {
@@ -153,6 +202,16 @@ export function CreateStoreDialog({
       return;
     }
     setError(null);
+    if (
+      mode === "order" &&
+      stripeStatusKnown &&
+      !stripeReady &&
+      !stripePromptDismissed
+    ) {
+      setAdvanceAfterStripePrompt(true);
+      setStripePromptOpen(true);
+      return;
+    }
     setStep(3);
   };
 
@@ -307,6 +366,7 @@ export function CreateStoreDialog({
                 }}
                 onModeChange={(nextMode) => {
                   setMode(nextMode);
+                  maybePromptStripe(nextMode);
                   if (!selectedCustomer) return;
                   const company =
                     selectedCustomer.company ||
@@ -398,6 +458,21 @@ export function CreateStoreDialog({
         initialCompany={
           filteredCustomers.length === 0 ? customerQuery.trim() : ""
         }
+      />
+
+      <ConnectStripeForSaleStoreDialog
+        open={stripePromptOpen}
+        onOpenChange={(next) => {
+          setStripePromptOpen(next);
+          if (!next) setAdvanceAfterStripePrompt(false);
+        }}
+        onContinueWithoutStripe={() => {
+          const shouldAdvance = advanceAfterStripePrompt;
+          setStripePromptDismissed(true);
+          setStripePromptOpen(false);
+          setAdvanceAfterStripePrompt(false);
+          if (shouldAdvance) setStep(3);
+        }}
       />
     </>
   );

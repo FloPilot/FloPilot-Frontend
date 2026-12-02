@@ -7,7 +7,13 @@ import type {
 } from "@/types";
 import type { DesignPlacementPreset } from "@/lib/shop-settings";
 
+/** Live stage / editor canvas size (keep modest for snappy drag). */
 export const DESIGN_CANVAS_SIZE = 720;
+/**
+ * Higher-res export for store product mockups so logos stay clear on the
+ * storefront. Still compressed to the store payload budget after compose.
+ */
+export const STORE_MOCKUP_EXPORT_SIZE = 1080;
 
 const CATALOG_COLOR_HEX: Record<string, string> = {
   heather: "#9CA3AF",
@@ -381,6 +387,8 @@ async function drawArtworkLayer(
   const rotation = ((transform.rotation ?? 0) * Math.PI) / 180;
 
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.translate(cx, cy);
   ctx.rotate(rotation);
   ctx.drawImage(art, -boxW / 2, -boxH / 2, boxW, boxH);
@@ -406,6 +414,8 @@ export async function composeDesignMockup(options: {
   canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas unavailable");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
   const stageMode = options.stageMode === "color" ? "color" : "garment";
   const applyOverlay = options.applyColorOverlay === true;
@@ -415,6 +425,13 @@ export async function composeDesignMockup(options: {
       : options.artworkUrl
         ? [{ url: options.artworkUrl, transform: options.transform }]
         : [];
+
+  const encodeCompose = () => {
+    // Prefer WebP for sharper logos at the same payload size; fall back to JPEG.
+    const webp = canvas.toDataURL("image/webp", 0.92);
+    if (webp.startsWith("data:image/webp")) return webp;
+    return canvas.toDataURL("image/jpeg", 0.92);
+  };
 
   // Color backdrop: solid garment color — for neck labels, tags, etc.
   if (stageMode === "color") {
@@ -429,7 +446,7 @@ export async function composeDesignMockup(options: {
       }
     }
 
-    return canvas.toDataURL("image/jpeg", 0.88);
+    return encodeCompose();
   }
 
   // Load the blank first so the stage can inherit its backdrop color.
@@ -477,7 +494,7 @@ export async function composeDesignMockup(options: {
     }
   }
 
-  return canvas.toDataURL("image/jpeg", 0.88);
+  return encodeCompose();
 }
 
 /**

@@ -295,9 +295,8 @@ function loadImageFromUrl(src: string): Promise<HTMLImageElement> {
 }
 
 /**
- * Ensures a composed mockup data URL fits the store payload budget. Composed
- * canvases are already JPEG/720px, but this re-encodes defensively when a
- * detailed backdrop pushes the base64 past the limit.
+ * Ensures a composed mockup data URL fits the store payload budget. Prefers
+ * WebP for sharper logos at the same size; falls back to JPEG when needed.
  */
 export async function compressStoreMockupDataUrl(
   dataUrl: string
@@ -309,8 +308,10 @@ export async function compressStoreMockupDataUrl(
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (!ctx) return dataUrl;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
-  let maxDim = Math.max(img.naturalWidth || 720, img.naturalHeight || 720);
+  let maxDim = Math.max(img.naturalWidth || 1080, img.naturalHeight || 1080);
   while (maxDim >= 360) {
     const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
     const w = Math.max(1, Math.round(img.width * scale));
@@ -319,9 +320,16 @@ export async function compressStoreMockupDataUrl(
     canvas.height = h;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    for (let quality = 0.86; quality >= 0.42; quality -= 0.08) {
-      const next = canvas.toDataURL("image/jpeg", quality);
-      if (dataUrlByteSize(next) <= MAX_STORE_MOCKUP_BYTES) return next;
+    for (let quality = 0.92; quality >= 0.48; quality -= 0.07) {
+      const webp = canvas.toDataURL("image/webp", quality);
+      if (
+        webp.startsWith("data:image/webp") &&
+        dataUrlByteSize(webp) <= MAX_STORE_MOCKUP_BYTES
+      ) {
+        return webp;
+      }
+      const jpeg = canvas.toDataURL("image/jpeg", quality);
+      if (dataUrlByteSize(jpeg) <= MAX_STORE_MOCKUP_BYTES) return jpeg;
     }
     maxDim = Math.floor(maxDim * 0.72);
   }

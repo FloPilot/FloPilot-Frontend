@@ -20,6 +20,8 @@ import { StoreProductCommerceMeta } from "@/components/stores/store-product-comm
 import { StoreProductDetailInteractive, StoreProductMediaThumb } from "@/components/stores/store-product-detail";
 import { StoreQtyStepper } from "@/components/stores/store-qty-stepper";
 import { StoreSectionRenderer } from "@/components/stores/store-section-renderer";
+import { StoreSecureCheckout } from "@/components/stores/store-secure-checkout";
+import { resolveStoreStripePublishableKey } from "@/components/stores/store-stripe-payment-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -56,8 +58,10 @@ import type {
 } from "@/lib/client-stores";
 import { useStorefrontProductNav } from "@/hooks/use-storefront-product-nav";
 import {
+  expandStorefrontCatalog,
   getMockupsForColor,
   getProductColorNames,
+  getStorefrontListingTitle,
   isClientStoreShowMode,
   resolveClientStoreUnitPrice,
 } from "@/lib/client-stores";
@@ -135,7 +139,7 @@ export function PublicStorefrontView({
   const [employeeCode, setEmployeeCode] = useState("");
   const [accessError, setAccessError] = useState<string | null>(null);
   const scrollPaneRef = useRef<HTMLDivElement | null>(null);
-  const { selected, selectProduct } = useStorefrontProductNav(
+  const { selected, selectedColor, selectProduct } = useStorefrontProductNav(
     store?.products || [],
     scrollPaneRef
   );
@@ -163,6 +167,16 @@ export function PublicStorefrontView({
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [paidOnline, setPaidOnline] = useState(false);
+  const [cardPayment, setCardPayment] = useState<{
+    clientSecret: string;
+    paymentIntentId: string;
+    publishableKey: string;
+    stripeAccountId: string;
+    submissionId: string;
+    amount: number;
+  } | null>(null);
+  const [preparingPayment, setPreparingPayment] = useState(false);
+  const paymentPrepKeyRef = useRef<string | null>(null);
   const searchParams = useSearchParams();
 
   useEffect(() => {
@@ -321,12 +335,18 @@ export function PublicStorefrontView({
     if (!selected) return;
     const firstSize = selected.sizes.find((row) => row.enabled)?.size || "";
     setSize(firstSize);
-    setColor(getProductColorNames(selected)[0] || "");
+    const colorNames = getProductColorNames(selected);
+    const locked =
+      selectedColor &&
+      colorNames.find(
+        (name) => name.toLowerCase() === selectedColor.toLowerCase()
+      );
+    setColor(locked || colorNames[0] || "");
     setMockupIndex(0);
     const moq = Math.max(0, Math.floor(Number(selected.minOrderQty) || 0));
     setQty(moq > 0 ? moq : 1);
     setError(null);
-  }, [selected]);
+  }, [selected, selectedColor]);
 
   useEffect(() => {
     setMockupIndex(0);
@@ -436,8 +456,11 @@ export function PublicStorefrontView({
 
   const collectionProducts = useMemo(() => {
     if (!store || !activeCollection) return [];
-    return resolveCollectionProducts(activeCollection, store.products);
+    return expandStorefrontCatalog(
+      resolveCollectionProducts(activeCollection, store.products)
+    );
   }, [store, activeCollection]);
+  const colorLockedOnPdp = Boolean(selected?.listColorsSeparately);
   const cartMerchandiseTotal = useMemo(
     () => cart.reduce((sum, line) => sum + line.unitPrice * line.qty, 0),
     [cart]
@@ -503,7 +526,10 @@ export function PublicStorefrontView({
             {
               key,
               productId: selected.id,
-              productName: selected.name,
+              productName: getStorefrontListingTitle(
+                selected,
+                selected.listColorsSeparately ? color : undefined
+              ),
               size,
               color: color || undefined,
               qty,
@@ -517,6 +543,213 @@ export function PublicStorefrontView({
     setCheckoutOpen(true);
   };
 
+  const buildCheckoutPayload = useCallback(() => {
+    if (!store) return null;
+    const shippingAddress = store.settings.collectShippingAddress
+      ? {
+          line1: shipLine1.trim(),
+          line2: shipLine2.trim() || undefined,
+          city: shipCity.trim(),
+          state: shipState.trim(),
+          postalCode: shipPostal.trim(),
+        }
+      : undefined;
+    return {
+      name: name.trim(),
+      email: email.trim() || undefined,
+      phone: phone.trim() || undefined,
+      notes: notes.trim() || undefined,
+      password: password || undefined,
+      employeeCode: employeeCode.trim() || undefined,
+      ...(shippingAddress ? { shippingAddress } : {}),
+      items: cart.map((line) => ({
+        productId: line.productId,
+        size: line.size,
+        color: line.color,
+        qty: line.qty,
+      })),
+    };
+  }, [
+    store,
+    shipLine1,
+    shipLine2,
+    shipCity,
+    shipState,
+    shipPostal,
+    name,
+    email,
+    phone,
+    notes,
+    password,
+    employeeCode,
+    cart,
+  ]);
+
+  const checkoutDetailsReady = useMemo(() => {
+    if (!store || !store.isOpen || !name.trim()) return false;
+    if (store.settings.collectEmail !== false && !email.trim()) return false;
+    if (store.settings.collectPhone && !phone.trim()) return false;
+    if (store.settings.collectShippingAddress) {
+      if (
+        !shipLine1.trim() ||
+        !shipCity.trim() ||
+        !shipState.trim() ||
+        !shipPostal.trim()
+      ) {
+        return false;
+      }
+    }
+    return cart.length > 0;
+  }, [
+    store,
+    name,
+    email,
+    phone,
+    shipLine1,
+    shipCity,
+    shipState,
+    shipPostal,
+    cart.length,
+  ]);
+
+  const needsOnPageCard = Boolean(
+    store?.paymentsEnabled && amountDuePreview > 0 && !previewMode
+  );
+
+  const paymentFingerprint = useMemo(() => {
+    if (!needsOnPageCard || !checkoutDetailsReady) return null;
+    return [
+      amountDuePreview.toFixed(2),
+      name.trim().toLowerCase(),
+      email.trim().toLowerCase(),
+      phone.trim(),
+      shipLine1.trim(),
+      shipCity.trim(),
+      shipState.trim(),
+      shipPostal.trim(),
+      employeeCode.trim().toUpperCase(),
+      cart.map((line) => `${line.productId}:${line.size}:${line.color || ""}:${line.qty}`).join("|"),
+    ].join("::");
+  }, [
+    needsOnPageCard,
+    checkoutDetailsReady,
+    amountDuePreview,
+    name,
+    email,
+    phone,
+    shipLine1,
+    shipCity,
+    shipState,
+    shipPostal,
+    employeeCode,
+    cart,
+  ]);
+
+  const prepareCardPayment = useCallback(async () => {
+    if (!store || !token || previewMode || !needsOnPageCard) return false;
+    if (!checkoutDetailsReady || !paymentFingerprint) return false;
+    if (paymentPrepKeyRef.current === paymentFingerprint && cardPayment) {
+      return true;
+    }
+
+    setPreparingPayment(true);
+    setError(null);
+    try {
+      const payload = buildCheckoutPayload();
+      if (!payload) return false;
+      const result = await createClientStoreCheckout(token, payload);
+      if (result.paid) {
+        paymentPrepKeyRef.current = paymentFingerprint;
+        setCardPayment(null);
+        setSubmitted(true);
+        setPaidOnline(true);
+        setCart([]);
+        clearClientStoreCart(cartKey);
+        setCheckoutOpen(false);
+        selectProduct(null, { historyMode: "replace" });
+        if (employeeCode.trim()) {
+          void load({ employeeCode: employeeCode.trim() });
+        }
+        return true;
+      }
+
+      if (result.payUrl && !result.clientSecret) {
+        throw new Error(
+          "Checkout is still on the old Stripe redirect flow. Restart/redeploy the backend, then refresh this page."
+        );
+      }
+
+      const publishableKey = resolveStoreStripePublishableKey(
+        result.publishableKey || store.stripePublishableKey
+      );
+      if (
+        !result.clientSecret ||
+        !result.paymentIntentId ||
+        !result.stripeAccountId ||
+        !publishableKey
+      ) {
+        throw new Error(
+          !publishableKey
+            ? "Stripe publishable key is missing. Ask the shop to check Payments settings."
+            : "Could not start on-page card payment. Refresh and try again."
+        );
+      }
+
+      paymentPrepKeyRef.current = paymentFingerprint;
+      setCardPayment({
+        clientSecret: result.clientSecret,
+        paymentIntentId: result.paymentIntentId,
+        publishableKey,
+        stripeAccountId: result.stripeAccountId,
+        submissionId: result.submissionId,
+        amount: result.amount,
+      });
+      return true;
+    } catch (err) {
+      paymentPrepKeyRef.current = null;
+      setCardPayment(null);
+      setError(
+        err instanceof Error ? err.message : "Could not prepare card payment"
+      );
+      return false;
+    } finally {
+      setPreparingPayment(false);
+    }
+  }, [
+    store,
+    token,
+    previewMode,
+    needsOnPageCard,
+    checkoutDetailsReady,
+    paymentFingerprint,
+    cardPayment,
+    buildCheckoutPayload,
+    cartKey,
+    employeeCode,
+    load,
+    selectProduct,
+  ]);
+
+  // Like Plus One Caps: once contact + shipping are ready, open card fields here.
+  useEffect(() => {
+    if (checkoutStep !== "checkout") return;
+    if (!needsOnPageCard || !checkoutDetailsReady || !paymentFingerprint) return;
+    if (paymentPrepKeyRef.current === paymentFingerprint && cardPayment) return;
+    if (preparingPayment) return;
+    const timer = window.setTimeout(() => {
+      void prepareCardPayment();
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    checkoutStep,
+    needsOnPageCard,
+    checkoutDetailsReady,
+    paymentFingerprint,
+    cardPayment,
+    preparingPayment,
+    prepareCardPayment,
+  ]);
+
   const submitOrder = async () => {
     if (!store) return;
     if (previewMode) {
@@ -529,78 +762,47 @@ export function PublicStorefrontView({
       setError("Missing store link.");
       return;
     }
-    if (store.settings.collectEmail !== false && !email.trim()) {
-      setError("Email is required.");
+    if (!checkoutDetailsReady) {
+      setError("Please complete the required checkout fields.");
       return;
     }
-    if (store.settings.collectPhone && !phone.trim()) {
-      setError("Phone number is required.");
+
+    // Card path is handled by Stripe Elements + Place order on this page.
+    if (needsOnPageCard) {
+      await prepareCardPayment();
       return;
     }
-    if (store.settings.collectShippingAddress) {
-      if (
-        !shipLine1.trim() ||
-        !shipCity.trim() ||
-        !shipState.trim() ||
-        !shipPostal.trim()
-      ) {
-        setError("Please enter your full shipping address.");
-        return;
-      }
-    }
+
     setSubmitting(true);
     setError(null);
     try {
-      const shippingAddress = store.settings.collectShippingAddress
-        ? {
-            line1: shipLine1.trim(),
-            line2: shipLine2.trim() || undefined,
-            city: shipCity.trim(),
-            state: shipState.trim(),
-            postalCode: shipPostal.trim(),
-          }
-        : undefined;
-      const payload = {
-        name: name.trim(),
-        email: email.trim() || undefined,
-        phone: phone.trim() || undefined,
-        notes: notes.trim() || undefined,
-        password: password || undefined,
-        employeeCode: employeeCode.trim() || undefined,
-        ...(shippingAddress ? { shippingAddress } : {}),
-        items: cart.map((line) => ({
-          productId: line.productId,
-          size: line.size,
-          color: line.color,
-          qty: line.qty,
-        })),
-      };
+      const payload = buildCheckoutPayload();
+      if (!payload) return;
 
-      const usePaidCheckout =
-        store.paymentsEnabled ||
-        (store.settings.creditsEnabled === true && Boolean(employeeCode.trim()));
+      const useCreditCheckout =
+        store.settings.creditsEnabled === true &&
+        Boolean(employeeCode.trim());
 
-      if (usePaidCheckout) {
+      if (useCreditCheckout) {
         const result = await createClientStoreCheckout(token, payload);
         if (result.paid) {
+          setCardPayment(null);
           setSubmitted(true);
           setPaidOnline(true);
           setCart([]);
           clearClientStoreCart(cartKey);
           setCheckoutOpen(false);
           selectProduct(null, { historyMode: "replace" });
-          // Refresh employee balance after full-credit checkout
           void load({ employeeCode: employeeCode.trim() });
           return;
         }
-        if (!result.payUrl) {
-          throw new Error("Checkout link was not created.");
-        }
-        window.location.href = result.payUrl;
-        return;
+        throw new Error(
+          "Card payment is required for the remaining balance. Connect Stripe or adjust the cart."
+        );
       }
 
       await submitClientStoreOrder(token, payload);
+      setCardPayment(null);
       setSubmitted(true);
       setPaidOnline(false);
       setCart([]);
@@ -609,7 +811,22 @@ export function PublicStorefrontView({
       selectProduct(null, { historyMode: "replace" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not submit order");
+    } finally {
       setSubmitting(false);
+    }
+  };
+
+  const finishCardPaymentSuccess = () => {
+    paymentPrepKeyRef.current = null;
+    setCardPayment(null);
+    setSubmitted(true);
+    setPaidOnline(true);
+    setCart([]);
+    clearClientStoreCart(cartKey);
+    setCheckoutOpen(false);
+    selectProduct(null, { historyMode: "replace" });
+    if (employeeCode.trim()) {
+      void load({ employeeCode: employeeCode.trim() });
     }
   };
 
@@ -654,6 +871,101 @@ export function PublicStorefrontView({
       );
     }
     return <PublicReviewStorefrontView token={token} />;
+  }
+
+  const updateCartLineQty = (lineKey: string, nextQty: number) => {
+    const line = cart.find((row) => row.key === lineKey);
+    if (!line) return;
+    const product = store.products.find((row) => row.id === line.productId);
+    const moq = Math.max(0, Math.floor(Number(product?.minOrderQty) || 0));
+    setCart((prev) => {
+      const otherQty = prev
+        .filter(
+          (row) => row.productId === line.productId && row.key !== lineKey
+        )
+        .reduce((sum, row) => sum + row.qty, 0);
+      if (moq > 0 && otherQty + nextQty < moq) {
+        return prev.filter((row) => row.productId !== line.productId);
+      }
+      const next = prev
+        .map((row) => (row.key === lineKey ? { ...row, qty: nextQty } : row))
+        .filter((row) => row.qty > 0);
+      return withTieredCartPrices(next, store.products);
+    });
+  };
+
+  if (!isShowMode && checkoutStep === "checkout") {
+    return (
+      <StoreSecureCheckout
+        store={store}
+        theme={theme}
+        accentHex={accentHex}
+        cart={cart}
+        cartCount={cartCount}
+        merchandiseTotal={cartMerchandiseTotal}
+        setupFees={cartSetupFees}
+        cartTotal={cartTotal}
+        creditApplied={creditAppliedPreview}
+        amountDue={amountDuePreview}
+        creditsEnabled={creditsEnabled}
+        employeeCode={employeeCode}
+        onEmployeeCodeChange={setEmployeeCode}
+        onReloadEmployee={() => {
+          if (employeeCode.trim()) {
+            void load({
+              employeeCode: employeeCode.trim(),
+              password: password || undefined,
+            });
+          }
+        }}
+        name={name}
+        email={email}
+        phone={phone}
+        notes={notes}
+        shipLine1={shipLine1}
+        shipLine2={shipLine2}
+        shipCity={shipCity}
+        shipState={shipState}
+        shipPostal={shipPostal}
+        onNameChange={setName}
+        onEmailChange={setEmail}
+        onPhoneChange={setPhone}
+        onNotesChange={setNotes}
+        onShipLine1Change={setShipLine1}
+        onShipLine2Change={setShipLine2}
+        onShipCityChange={setShipCity}
+        onShipStateChange={setShipState}
+        onShipPostalChange={setShipPostal}
+        onQtyChange={updateCartLineQty}
+        onRemoveLine={(lineKey) =>
+          setCart((prev) => prev.filter((row) => row.key !== lineKey))
+        }
+        onBackToCart={() => {
+          setError(null);
+          setCheckoutStep("cart");
+          setCheckoutOpen(true);
+        }}
+        onContinueShopping={() => {
+          setError(null);
+          setCheckoutStep("cart");
+          setCheckoutOpen(false);
+        }}
+        onSubmit={() => void submitOrder()}
+        submitting={submitting}
+        error={error}
+        previewMode={previewMode}
+        productMediaSettings={productMediaSettings || undefined}
+        storeToken={token || undefined}
+        cardPayment={cardPayment}
+        preparingPayment={preparingPayment}
+        onCardPaymentSuccess={finishCardPaymentSuccess}
+        onCardPaymentError={setError}
+        onClearCardPayment={() => {
+          paymentPrepKeyRef.current = null;
+          setCardPayment(null);
+        }}
+      />
+    );
   }
 
   if (
@@ -863,36 +1175,51 @@ export function PublicStorefrontView({
               </p>
             ) : (
               <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 sm:gap-x-6 lg:grid-cols-4">
-                {collectionProducts.map((product) => (
-                  <button
-                    key={product.id}
-                    type="button"
-                    onClick={() => selectProduct(product)}
-                    className="group text-left"
-                  >
-                    <StoreProductCardMedia
-                      product={product}
-                      className="shadow-[0_4px_16px_rgba(26,26,26,0.06)]"
-                    />
-                    <p className="mt-3 text-[13px] font-medium leading-snug text-[#303030]">
-                      {product.name}
-                    </p>
-                    {[product.brand, product.color].filter(Boolean).join(" · ") ? (
-                      <p className="mt-1 text-[12px] text-[#8a8a8a]">
-                        {[product.brand, product.color]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    ) : null}
-                    <StoreProductCommerceMeta product={product} />
-                    {product.sellPrice != null ? (
-                      <StoreProductPriceLabel
-                        product={product}
-                        className="mt-1.5 text-[13px] font-semibold text-[#303030]"
+                {collectionProducts.map((entry) => {
+                  const title = getStorefrontListingTitle(
+                    entry.product,
+                    entry.lockedColor
+                  );
+                  const subtitle = [
+                    entry.product.brand,
+                    entry.lockedColor || entry.product.color,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      onClick={() =>
+                        selectProduct(entry.product, {
+                          color: entry.lockedColor,
+                        })
+                      }
+                      className="group text-left"
+                    >
+                      <StoreProductCardMedia
+                        product={entry.product}
+                        colorName={entry.lockedColor}
+                        className="shadow-[0_4px_16px_rgba(26,26,26,0.06)]"
                       />
-                    ) : null}
-                  </button>
-                ))}
+                      <p className="mt-3 text-[13px] font-medium leading-snug text-[#303030]">
+                        {title}
+                      </p>
+                      {subtitle ? (
+                        <p className="mt-1 text-[12px] text-[#8a8a8a]">
+                          {subtitle}
+                        </p>
+                      ) : null}
+                      <StoreProductCommerceMeta product={entry.product} />
+                      {entry.product.sellPrice != null ? (
+                        <StoreProductPriceLabel
+                          product={entry.product}
+                          className="mt-1.5 text-[13px] font-semibold text-[#303030]"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </main>
@@ -967,6 +1294,7 @@ export function PublicStorefrontView({
                         storeOpen: store.isOpen,
                         brandFallback: store.company || store.customerName,
                         error,
+                        lockColor: colorLockedOnPdp,
                       }}
                     />
                   ) : undefined
@@ -999,25 +1327,9 @@ export function PublicStorefrontView({
           )}
         >
           <SheetHeader className="flex flex-row items-center justify-between space-y-0 border-b border-[#ebebeb] px-5 py-4">
-            <div className="flex min-w-0 items-center gap-2">
-              {checkoutStep === "checkout" ? (
-                <button
-                  type="button"
-                  className="rounded-md p-1.5 text-[#616161] transition-colors hover:bg-[#f6f6f7]"
-                  onClick={() => {
-                    setCheckoutStep("cart");
-                    setError(null);
-                  }}
-                  disabled={submitting}
-                >
-                  <ArrowLeft className="size-4" />
-                  <span className="sr-only">Back to cart</span>
-                </button>
-              ) : null}
-              <SheetTitle className="text-[16px] font-semibold text-[#303030]">
-                {checkoutStep === "checkout" ? "Checkout" : "Cart"}
-              </SheetTitle>
-            </div>
+            <SheetTitle className="text-[16px] font-semibold text-[#303030]">
+              Cart
+            </SheetTitle>
             <button
               type="button"
               className="rounded-md p-1.5 text-[#616161] transition-colors hover:bg-[#f6f6f7]"
@@ -1174,6 +1486,7 @@ export function PublicStorefrontView({
                         }
                       }
                       setError(null);
+                      setCheckoutOpen(false);
                       setCheckoutStep("checkout");
                     }}
                     className="h-11 w-full rounded-lg text-[13px] font-semibold text-white transition-opacity hover:opacity-95"
@@ -1183,304 +1496,13 @@ export function PublicStorefrontView({
                   </Button>
                   <p className="mt-2 text-center text-[11px] text-[#8a8a8a]">
                     {store.paymentsEnabled
-                      ? "Next: your details, then secure card payment."
-                      : "Next: your details, then submit to the shop."}
+                      ? "Next: secure checkout — contact, shipping, then card."
+                      : "Next: secure checkout — contact details, then submit."}
                   </p>
                 </div>
               ) : null}
             </div>
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-                <div className="rounded-xl border border-[#ebebeb] bg-[#fafafa] px-3.5 py-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[12px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
-                        Order summary
-                      </p>
-                      <p className="mt-1 text-[13px] text-[#616161]">
-                        {cartCount} {cartCount === 1 ? "item" : "items"}
-                      </p>
-                    </div>
-                    <p className="text-[15px] font-semibold tabular-nums text-[#303030]">
-                      {formatCurrency(cartTotal)}
-                    </p>
-                  </div>
-                  <ul className="mt-3 space-y-1.5 border-t border-[#ebebeb] pt-3">
-                    {cart.map((line) => (
-                      <li
-                        key={line.key}
-                        className="flex justify-between gap-3 text-[12px] text-[#616161]"
-                      >
-                        <span className="min-w-0 truncate">
-                          {line.productName}
-                          {line.color ? ` · ${line.color}` : ""} · {line.size} ×{" "}
-                          {line.qty}
-                        </span>
-                        <span className="shrink-0 tabular-nums text-[#303030]">
-                          {formatCurrency(line.unitPrice * line.qty)}
-                        </span>
-                      </li>
-                    ))}
-                    {cartSetupFees.map((fee) => (
-                      <li
-                        key={`setup-${fee.productId}`}
-                        className="flex justify-between gap-3 text-[12px] text-[#616161]"
-                      >
-                        <span className="min-w-0 truncate">
-                          Setup · {fee.productName}
-                        </span>
-                        <span className="shrink-0 tabular-nums text-[#303030]">
-                          {formatCurrency(fee.amount)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  {creditAppliedPreview > 0 ? (
-                    <div className="mt-3 space-y-1 border-t border-[#ebebeb] pt-3 text-[12px]">
-                      <div className="flex justify-between text-emerald-800">
-                        <span>Store credit</span>
-                        <span className="tabular-nums">
-                          −{formatCurrency(creditAppliedPreview)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between font-semibold text-[#303030]">
-                        <span>Amount due</span>
-                        <span className="tabular-nums">
-                          {formatCurrency(amountDuePreview)}
-                        </span>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-
-                {creditsEnabled ? (
-                  <div className="rounded-xl border border-[#ebebeb] px-3.5 py-3">
-                    <Label className="text-[12px] text-[#616161]">
-                      Employee access code
-                    </Label>
-                    <Input
-                      value={employeeCode}
-                      onChange={(e) =>
-                        setEmployeeCode(e.target.value.toUpperCase())
-                      }
-                      onBlur={() => {
-                        if (employeeCode.trim()) {
-                          void load({
-                            employeeCode: employeeCode.trim(),
-                            password: password || undefined,
-                          });
-                        }
-                      }}
-                      className="mt-1 h-10 rounded-lg border-[#e3e3e3] font-mono tracking-wide"
-                      placeholder="FLO-XXXX-XXXX"
-                      autoComplete="off"
-                    />
-                    {store.employee ? (
-                      <p className="mt-2 text-[12px] text-emerald-800">
-                        {formatCurrency(store.employee.creditBalance)} credit
-                        available
-                        {store.employee.name
-                          ? ` · ${store.employee.name}`
-                          : ""}
-                      </p>
-                    ) : (
-                      <p className="mt-2 text-[12px] text-[#8a8a8a]">
-                        Enter the code from your invite email to apply credit.
-                      </p>
-                    )}
-                  </div>
-                ) : null}
-
-                {store.settings.orderInstructions ? (
-                  <p className="rounded-lg bg-[#f6f6f7] px-3 py-2.5 text-[12px] leading-relaxed text-[#616161]">
-                    {store.settings.orderInstructions}
-                  </p>
-                ) : null}
-
-                <div className="space-y-3">
-                  <div>
-                    <p className="text-[13px] font-semibold text-[#303030]">
-                      Contact
-                    </p>
-                    <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-                      So the shop can confirm your order
-                      {store.paymentsEnabled ? " and send a receipt" : ""}.
-                    </p>
-                  </div>
-                  <div>
-                    <Label className="text-[12px] text-[#616161]">Name</Label>
-                    <Input
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      autoComplete="name"
-                      className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                    />
-                  </div>
-                  {store.settings.collectEmail !== false ? (
-                    <div>
-                      <Label className="text-[12px] text-[#616161]">
-                        Email
-                      </Label>
-                      <Input
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        autoComplete="email"
-                        className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                      />
-                    </div>
-                  ) : null}
-                  {store.settings.collectPhone ? (
-                    <div>
-                      <Label className="text-[12px] text-[#616161]">
-                        Phone
-                      </Label>
-                      <Input
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        autoComplete="tel"
-                        className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                      />
-                    </div>
-                  ) : null}
-                  {store.settings.collectShippingAddress ? (
-                    <div className="space-y-3 rounded-xl border border-[#ebebeb] bg-white px-3.5 py-3">
-                      <div>
-                        <p className="text-[13px] font-semibold text-[#303030]">
-                          Shipping address
-                        </p>
-                        <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-                          Where should we ship your order?
-                        </p>
-                      </div>
-                      <div>
-                        <Label className="text-[12px] text-[#616161]">
-                          Address
-                        </Label>
-                        <Input
-                          value={shipLine1}
-                          onChange={(e) => setShipLine1(e.target.value)}
-                          autoComplete="shipping address-line1"
-                          className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                          placeholder="Street address"
-                        />
-                      </div>
-                      <div>
-                        <Label className="text-[12px] text-[#616161]">
-                          Apt, suite, etc. (optional)
-                        </Label>
-                        <Input
-                          value={shipLine2}
-                          onChange={(e) => setShipLine2(e.target.value)}
-                          autoComplete="shipping address-line2"
-                          className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                        />
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div className="sm:col-span-1">
-                          <Label className="text-[12px] text-[#616161]">
-                            City
-                          </Label>
-                          <Input
-                            value={shipCity}
-                            onChange={(e) => setShipCity(e.target.value)}
-                            autoComplete="shipping address-level2"
-                            className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                          />
-                        </div>
-                        <div>
-                          <Label className="text-[12px] text-[#616161]">
-                            State
-                          </Label>
-                          <Input
-                            value={shipState}
-                            onChange={(e) => setShipState(e.target.value)}
-                            autoComplete="shipping address-level1"
-                            className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                          />
-                        </div>
-                        <div>
-                          <Label className="text-[12px] text-[#616161]">
-                            ZIP
-                          </Label>
-                          <Input
-                            value={shipPostal}
-                            onChange={(e) => setShipPostal(e.target.value)}
-                            autoComplete="shipping postal-code"
-                            className="mt-1 h-10 rounded-lg border-[#e3e3e3]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
-                  <div>
-                    <Label className="text-[12px] text-[#616161]">
-                      Notes (optional)
-                    </Label>
-                    <Textarea
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder="Sizing notes, delivery timing, etc."
-                      className="mt-1 min-h-[72px] rounded-lg border-[#e3e3e3]"
-                    />
-                  </div>
-                </div>
-
-                {error ? (
-                  <p className="text-[13px] text-red-700">{error}</p>
-                ) : null}
-              </div>
-
-              <div className="border-t border-[#ebebeb] px-5 py-4">
-                <Button
-                  type="button"
-                  disabled={
-                    submitting ||
-                    !store.isOpen ||
-                    !name.trim() ||
-                    (store.settings.collectEmail !== false && !email.trim()) ||
-                    (store.settings.collectPhone && !phone.trim()) ||
-                    (store.settings.collectShippingAddress &&
-                      (!shipLine1.trim() ||
-                        !shipCity.trim() ||
-                        !shipState.trim() ||
-                        !shipPostal.trim()))
-                  }
-                  onClick={() => void submitOrder()}
-                  className="h-11 w-full rounded-lg text-[13px] font-semibold text-white transition-opacity hover:opacity-95"
-                  style={{ background: accentHex }}
-                >
-                  {submitting ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : amountDuePreview > 0 &&
-                    (store.paymentsEnabled || creditAppliedPreview > 0) ? (
-                    <CreditCard className="size-4" />
-                  ) : null}
-                  {submitting
-                    ? amountDuePreview > 0 && store.paymentsEnabled
-                      ? "Opening secure payment…"
-                      : "Submitting…"
-                    : amountDuePreview <= 0 && creditAppliedPreview > 0
-                      ? `Pay with ${formatCurrency(creditAppliedPreview)} credit`
-                      : store.paymentsEnabled
-                        ? `Pay ${formatCurrency(amountDuePreview || cartTotal)}`
-                        : creditsEnabled && employeeCode.trim()
-                          ? `Checkout ${formatCurrency(cartTotal)}`
-                          : "Submit order request"}
-                </Button>
-                <p className="mt-2 text-center text-[11px] leading-relaxed text-[#8a8a8a]">
-                  {amountDuePreview <= 0 && creditAppliedPreview > 0
-                    ? "Your store credit covers this order — no card needed."
-                    : creditAppliedPreview > 0 && store.paymentsEnabled
-                      ? "Credit applies first; you’ll pay any remainder on Stripe."
-                      : store.paymentsEnabled
-                        ? "You’ll complete card payment on Stripe’s secure page, then return here."
-                        : "No payment collected here — the shop will follow up."}
-                </p>
-              </div>
-            </div>
-          )}
+          ) : null}
         </SheetContent>
       </Sheet>
       ) : null}

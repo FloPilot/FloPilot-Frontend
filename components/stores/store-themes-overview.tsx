@@ -133,7 +133,7 @@ export function StoreThemesOverview({
             )}
           >
             <Eye className="size-3.5" />
-            Preview
+            Try shopping
           </a>
           {canOpenLive ? (
             <a
@@ -291,7 +291,7 @@ export function StoreThemesOverview({
               )}
             >
               <Eye className="size-3.5" />
-              Preview
+              Try shopping
             </a>
             <Button
               type="button"

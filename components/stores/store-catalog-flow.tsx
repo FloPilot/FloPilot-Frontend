@@ -9,6 +9,7 @@ import {
   Package,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   Wand2,
@@ -30,6 +31,7 @@ import {
   dashboardTaskDetailClass,
   dashboardTaskTitleClass,
 } from "@/lib/dashboard-styles";
+import { enhanceMockupClarity } from "@/lib/mockup-clarity";
 import type {
   SupplierColorVariant,
   SupplierStyleDetail,
@@ -526,6 +528,10 @@ export function StoreCatalogMockupsStep({
     variantId: string;
     slot: number;
   } | null>(null);
+  const [clarifyingSlot, setClarifyingSlot] = useState<{
+    variantId: string;
+    slot: number;
+  } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [activeVariantId, setActiveVariantId] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -608,6 +614,33 @@ export function StoreCatalogMockupsStep({
     } finally {
       setUploading(false);
       setUploadTarget(null);
+    }
+  };
+
+  const handleMakeClearer = async (
+    variantId: string,
+    slot: number,
+    url: string
+  ) => {
+    if (!url.trim()) return;
+    setClarifyingSlot({ variantId, slot });
+    onError(null);
+    try {
+      const enhanced = await enhanceMockupClarity(url);
+      updateVariantUrls(variantId, (urls) => {
+        const next = [...urls];
+        while (next.length <= slot) next.push("");
+        next[slot] = enhanced.dataUrl;
+        return next;
+      });
+    } catch (err) {
+      onError(
+        err instanceof Error
+          ? err.message
+          : "Could not make this mockup clearer."
+      );
+    } finally {
+      setClarifyingSlot(null);
     }
   };
 
@@ -745,6 +778,10 @@ export function StoreCatalogMockupsStep({
                   uploading &&
                   uploadTarget?.variantId === activeVariant.id &&
                   uploadTarget.slot === slot;
+                const isClarifying =
+                  clarifyingSlot?.variantId === activeVariant.id &&
+                  clarifyingSlot.slot === slot;
+                const slotBusy = isUploading || isClarifying;
 
                 return (
                   <div
@@ -752,11 +789,11 @@ export function StoreCatalogMockupsStep({
                     className="overflow-hidden rounded-xl border border-[#e3e3e3] bg-[#f4f4f5]"
                   >
                     <div className="flex aspect-square items-center justify-center">
-                      {isUploading ? (
+                      {slotBusy ? (
                         <div className="flex flex-col items-center gap-2">
                           <Loader2 className="size-5 animate-spin text-[#8a8a8a]" />
                           <p className="text-[12px] text-[#8a8a8a]">
-                            Preparing…
+                            {isClarifying ? "Making clearer…" : "Preparing…"}
                           </p>
                         </div>
                       ) : url ? (
@@ -773,14 +810,36 @@ export function StoreCatalogMockupsStep({
                         </div>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 border-t border-[#ebebeb] bg-white px-2.5 py-2">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[#ebebeb] bg-white px-2.5 py-2">
                       <p className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#303030]">
                         {label}
                       </p>
+                      {url ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={uploading || Boolean(clarifyingSlot)}
+                          className="h-8 rounded-lg border-[#e3e3e3] px-2.5 text-[11px]"
+                          onClick={() =>
+                            void handleMakeClearer(
+                              activeVariant.id,
+                              slot,
+                              url
+                            )
+                          }
+                        >
+                          {isClarifying ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="size-3" />
+                          )}
+                          Make clearer
+                        </Button>
+                      ) : null}
                       <Button
                         type="button"
                         variant="outline"
-                        disabled={uploading}
+                        disabled={uploading || Boolean(clarifyingSlot)}
                         className="h-8 rounded-lg border-[#e3e3e3] px-2.5 text-[11px]"
                         onClick={() => {
                           setUploadTarget({
@@ -796,7 +855,7 @@ export function StoreCatalogMockupsStep({
                       {url ? (
                         <button
                           type="button"
-                          disabled={uploading}
+                          disabled={uploading || Boolean(clarifyingSlot)}
                           className="rounded-lg p-1.5 text-[#8a8a8a] hover:bg-[#f4f4f5] hover:text-red-700"
                           onClick={() =>
                             updateVariantUrls(activeVariant.id, (urls) => {

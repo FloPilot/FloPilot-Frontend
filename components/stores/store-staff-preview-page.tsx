@@ -7,13 +7,15 @@ import { ArrowLeft, ExternalLink, Loader2, Pencil } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PublicStorefrontView } from "@/components/stores/public-storefront-view";
 import { Button } from "@/components/ui/button";
-import { getClientStore } from "@/lib/api";
+import { fetchPaymentIntegrations, getClientStore } from "@/lib/api";
 import {
   clientStoreStatusLabel,
   clientStoreToPublicPreview,
+  isClientStoreShowMode,
   resolveClientStoreShareUrl,
   type ClientStore,
 } from "@/lib/client-stores";
+import { isStripeConnected } from "@/lib/payment-integrations";
 import {
   dashboardControlClass,
   dashboardPrimaryButtonClass,
@@ -24,6 +26,7 @@ export function StoreStaffPreviewPage({ storeId }: { storeId: string }) {
   const router = useRouter();
   const { getIdToken } = useAuth();
   const [store, setStore] = useState<ClientStore | null>(null);
+  const [stripeReady, setStripeReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,9 +38,16 @@ export function StoreStaffPreviewPage({ storeId }: { storeId: string }) {
       try {
         const token = await getIdToken();
         if (!token) throw new Error("Sign in to preview this store.");
-        const res = await getClientStore(token, storeId);
+        const [storeRes, payments] = await Promise.all([
+          getClientStore(token, storeId),
+          fetchPaymentIntegrations(token).catch(() => null),
+        ]);
         if (cancelled) return;
-        setStore(res.store);
+        setStore(storeRes.store);
+        const stripe = payments?.integrations?.find(
+          (entry) => entry.provider === "stripe"
+        );
+        setStripeReady(isStripeConnected(stripe));
       } catch (err) {
         if (cancelled) return;
         setError(
@@ -52,16 +62,32 @@ export function StoreStaffPreviewPage({ storeId }: { storeId: string }) {
     };
   }, [getIdToken, storeId]);
 
-  const previewStore = useMemo(
-    () => (store ? clientStoreToPublicPreview(store) : null),
-    [store]
-  );
-
   const liveUrl = useMemo(
     () => (store ? resolveClientStoreShareUrl(store) : ""),
     [store]
   );
   const canOpenLive = Boolean(liveUrl && store?.status === "published");
+  const canUseLiveCheckout =
+    store?.status === "published" &&
+    Boolean(store.shareToken || liveUrl) &&
+    !isClientStoreShowMode(store);
+
+  const previewStore = useMemo(() => {
+    if (!store) return null;
+    return clientStoreToPublicPreview(store, {
+      paymentsEnabled: canUseLiveCheckout && stripeReady,
+    });
+  }, [store, canUseLiveCheckout, stripeReady]);
+
+  const publicToken = useMemo(() => {
+    if (!store || !canUseLiveCheckout) return undefined;
+    if (store.sharePath) {
+      return store.sharePath.replace(/^\/store\//, "");
+    }
+    if (store.shareToken) return store.shareToken;
+    return undefined;
+  }, [store, canUseLiveCheckout]);
+
   const statusLabel = store ? clientStoreStatusLabel(store.status) : "";
 
   return (
@@ -82,11 +108,15 @@ export function StoreStaffPreviewPage({ storeId }: { storeId: string }) {
             {store?.name || "Store preview"}
           </p>
           <p className="truncate text-[11px] text-[#8a8a8a]">
-            Staff preview
+            Try shopping
             {statusLabel ? ` · ${statusLabel}` : ""}
-            {store?.status === "draft"
-              ? " · Drafts aren’t public until you publish"
-              : ""}
+            {canUseLiveCheckout && stripeReady
+              ? " · Cart + Stripe checkout live"
+              : store?.status === "draft"
+                ? " · Publish to take real card payments"
+                : stripeReady
+                  ? ""
+                  : " · Connect Stripe under Settings → Payments"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -133,10 +163,14 @@ export function StoreStaffPreviewPage({ storeId }: { storeId: string }) {
         </div>
       ) : previewStore ? (
         <div className="min-h-0 flex-1 overflow-hidden">
-          <PublicStorefrontView
-            initialStore={previewStore}
-            previewMode
-          />
+          {canUseLiveCheckout && stripeReady && publicToken ? (
+            <PublicStorefrontView token={publicToken} />
+          ) : (
+            <PublicStorefrontView
+              initialStore={previewStore}
+              previewMode
+            />
+          )}
         </div>
       ) : null}
     </div>

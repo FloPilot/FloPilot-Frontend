@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { ClientStoreTheme } from "@/lib/client-store-theme";
+import type { ClientStoreShippingMode } from "@/lib/client-stores";
 import {
   dashboardCardClass,
   dashboardControlClass,
@@ -18,7 +19,9 @@ import {
   Loader2,
   Mail,
   MapPin,
+  Package,
   Phone,
+  Truck,
   Trash2,
   Upload,
   Users,
@@ -108,7 +111,7 @@ export function StoreOnlineSettingsPanel({
   password,
   collectEmail,
   collectPhone,
-  collectShippingAddress,
+  shippingMode,
   requireEmployeeAccess,
   onThemeChange,
   onShareTitleChange,
@@ -120,7 +123,7 @@ export function StoreOnlineSettingsPanel({
   onPasswordChange,
   onCollectEmailChange,
   onCollectPhoneChange,
-  onCollectShippingAddressChange,
+  onShippingModeChange,
   onRequireEmployeeAccessChange,
 }: {
   theme: ClientStoreTheme;
@@ -135,7 +138,7 @@ export function StoreOnlineSettingsPanel({
   password: string;
   collectEmail: boolean;
   collectPhone: boolean;
-  collectShippingAddress: boolean;
+  shippingMode: ClientStoreShippingMode;
   requireEmployeeAccess: boolean;
   onThemeChange: (theme: ClientStoreTheme) => void;
   onShareTitleChange: (value: string) => void;
@@ -147,7 +150,7 @@ export function StoreOnlineSettingsPanel({
   onPasswordChange: (value: string) => void;
   onCollectEmailChange: (value: boolean) => void;
   onCollectPhoneChange: (value: boolean) => void;
-  onCollectShippingAddressChange: (value: boolean) => void;
+  onShippingModeChange: (value: ClientStoreShippingMode) => void;
   onRequireEmployeeAccessChange: (value: boolean) => void;
 }) {
   const previewTitle =
@@ -231,16 +234,68 @@ export function StoreOnlineSettingsPanel({
               on={collectPhone}
               onChange={onCollectPhoneChange}
             />
-            <PreferenceRow
-              icon={MapPin}
-              title="Collect shipping address"
-              description="Required when you fulfill and ship each shopper order individually."
-              on={collectShippingAddress}
-              onChange={onCollectShippingAddressChange}
-            />
           </div>
         </section>
       </div>
+
+      <section className="space-y-2">
+        <div>
+          <h3 className="px-0.5 text-[13px] font-semibold text-[#303030]">
+            Fulfillment shipping
+          </h3>
+          <p className="mt-0.5 px-0.5 text-[12px] leading-relaxed text-[#8a8a8a]">
+            Controls whether checkout asks shoppers for a ship-to address.
+          </p>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {(
+            [
+              {
+                value: "direct_to_customer" as const,
+                icon: Truck,
+                title: "Direct to customer",
+                body: "Each shopper enters a shipping address. Best when you ship individual orders.",
+              },
+              {
+                value: "bulk_ship_pickup" as const,
+                icon: Package,
+                title: "Bulk ship / pickup",
+                body: "No address at checkout. You fulfill to a pickup point or bulk delivery for the client.",
+              },
+            ] as const
+          ).map((option) => {
+            const active = shippingMode === option.value;
+            const Icon = option.icon;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => onShippingModeChange(option.value)}
+                className={cn(
+                  "rounded-xl border px-3.5 py-3 text-left transition-colors",
+                  active
+                    ? "border-brand-primary/40 bg-[#f4f7ff]"
+                    : "border-[#e3e3e3] bg-white hover:border-[#c9cccf]"
+                )}
+              >
+                <p className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#303030]">
+                  <Icon className="size-3.5 text-[#616161]" />
+                  {option.title}
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-[#8a8a8a]">
+                  {option.body}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+        {shippingMode === "direct_to_customer" ? (
+          <p className="inline-flex items-start gap-1.5 px-0.5 text-[12px] text-[#616161]">
+            <MapPin className="mt-0.5 size-3.5 shrink-0" />
+            Checkout will require street, city, state, and ZIP.
+          </p>
+        ) : null}
+      </section>
 
       <section className="space-y-2">
         <div>
