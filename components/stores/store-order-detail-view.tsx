@@ -13,6 +13,7 @@ import {
   Package,
   Pencil,
   RefreshCw,
+  RotateCcw,
   StickyNote,
   Truck,
   XCircle,
@@ -20,6 +21,7 @@ import {
 import { format, formatDistanceToNow, isToday, parseISO } from "date-fns";
 import { useAuth } from "@/components/providers/auth-provider";
 import { StoreBatchProductionDialog } from "@/components/stores/store-batch-production-dialog";
+import { StoreOrderRefundDialog } from "@/components/stores/store-order-refund-dialog";
 import {
   buildStoreEditorNavTabs,
   useStoreEditorNav,
@@ -62,12 +64,26 @@ function shortOrderLabel(
 }
 
 function paymentLabel(submission: ClientStoreSubmission) {
+  if (submission.payment?.status === "refunded") return "Refunded";
+  if (submission.payment?.status === "partially_refunded") {
+    return "Partially refunded";
+  }
   if (submission.payment?.status === "paid") return "Paid";
   if (submission.status === "awaiting_payment") return "Pending";
   if (submission.status === "cancelled") return "Cancelled";
   if (submission.payment?.status === "failed") return "Failed";
   if (submission.kind === "review") return "—";
   return "Unpaid";
+}
+
+function canRefundSubmission(submission: ClientStoreSubmission) {
+  if (submission.kind === "review") return false;
+  const status = submission.payment?.status;
+  if (status !== "paid" && status !== "partially_refunded") return false;
+  const cardPaid = Number(submission.payment?.amount) || 0;
+  const creditApplied = Number(submission.payment?.creditApplied) || 0;
+  const refunded = Number(submission.payment?.refundedAmount) || 0;
+  return cardPaid + creditApplied - refunded > 0.001;
 }
 
 function fulfillmentLabel(submission: ClientStoreSubmission) {
@@ -88,6 +104,9 @@ function fulfillmentLabel(submission: ClientStoreSubmission) {
 
 function paymentTone(label: string) {
   if (label === "Paid") return "bg-[#e3e3e3] text-[#303030]";
+  if (label === "Refunded" || label === "Partially refunded") {
+    return "bg-[#fdf2f2] text-[#8f1f1f] border border-[#f0c9c9]";
+  }
   if (label === "Pending") {
     return "bg-[#fff8eb] text-[#8a6116] border border-[#f1d9a5]";
   }
@@ -306,6 +325,7 @@ export function StoreOrderDetailView({
   const [savingNote, setSavingNote] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [refundOpen, setRefundOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState(false);
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [editName, setEditName] = useState("");
@@ -593,6 +613,7 @@ export function StoreOrderDetailView({
     submission.status !== "cancelled";
   const canCancel =
     !submission.orderId && submission.status !== "cancelled";
+  const canRefund = canRefundSubmission(submission);
   const shipLine = formatShipAddress(submission.shopper?.shippingAddress);
 
   const timelineGroups = timeline.reduce<
@@ -730,6 +751,16 @@ export function StoreOrderDetailView({
               onClick={() => void handleStatus("reviewed")}
             >
               Mark reviewed
+            </Button>
+          ) : null}
+          {canRefund ? (
+            <Button
+              type="button"
+              className={cn(dashboardControlClass, "h-9 gap-1.5")}
+              onClick={() => setRefundOpen(true)}
+            >
+              <RotateCcw className="size-3.5" />
+              Refund
             </Button>
           ) : null}
           {canCancel ? (
@@ -920,15 +951,33 @@ export function StoreOrderDetailView({
 
           {!isReview ? (
             <section className={cn(dashboardCardClass, "overflow-hidden")}>
-              <div className="flex items-center gap-2.5 border-b border-[#ebebeb] px-5 py-4 sm:px-6">
-                {pay === "Paid" ? (
-                  <CheckCircle2 className="size-4 text-[#0d5c2e]" />
-                ) : (
-                  <CreditCard className="size-4 text-[#8a8a8a]" />
-                )}
-                <p className="text-[15px] font-semibold text-[#303030]">
-                  {pay === "Paid" ? "Paid" : "Payment"}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ebebeb] px-5 py-4 sm:px-6">
+                <div className="flex items-center gap-2.5">
+                  {pay === "Paid" ? (
+                    <CheckCircle2 className="size-4 text-[#0d5c2e]" />
+                  ) : pay === "Refunded" || pay === "Partially refunded" ? (
+                    <RotateCcw className="size-4 text-[#8f1f1f]" />
+                  ) : (
+                    <CreditCard className="size-4 text-[#8a8a8a]" />
+                  )}
+                  <p className="text-[15px] font-semibold text-[#303030]">
+                    {pay === "Paid" ||
+                    pay === "Refunded" ||
+                    pay === "Partially refunded"
+                      ? pay
+                      : "Payment"}
+                  </p>
+                </div>
+                {canRefund ? (
+                  <Button
+                    type="button"
+                    className={cn(dashboardControlClass, "h-8 gap-1.5 text-[13px]")}
+                    onClick={() => setRefundOpen(true)}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    Refund
+                  </Button>
+                ) : null}
               </div>
               <div className="grid gap-6 px-5 py-5 sm:grid-cols-[minmax(0,1fr)_280px] sm:px-6">
                 <div className="space-y-3 text-[14px]">
@@ -948,17 +997,36 @@ export function StoreOrderDetailView({
                     <span>Total</span>
                     <span className="tabular-nums">
                       {formatCurrency(
-                        submission.payment?.amount ?? submission.subtotal ?? 0
+                        submission.payment?.cartSubtotal ??
+                          submission.payment?.amount ??
+                          submission.subtotal ??
+                          0
                       )}
                     </span>
                   </div>
-                  {pay === "Paid" ? (
+                  {pay === "Paid" ||
+                  pay === "Partially refunded" ||
+                  pay === "Refunded" ? (
                     <div className="flex justify-between gap-3 text-[#0d5c2e]">
                       <span>Paid</span>
                       <span className="tabular-nums">
                         {formatCurrency(
-                          submission.payment?.amount ?? submission.subtotal ?? 0
+                          Math.max(
+                            0,
+                            (Number(submission.payment?.amount) || 0) +
+                              (Number(submission.payment?.creditApplied) ||
+                                0) -
+                              (Number(submission.payment?.refundedAmount) || 0)
+                          )
                         )}
+                      </span>
+                    </div>
+                  ) : null}
+                  {(Number(submission.payment?.refundedAmount) || 0) > 0 ? (
+                    <div className="flex justify-between gap-3 text-[#8f1f1f]">
+                      <span>Refunded</span>
+                      <span className="tabular-nums">
+                        {formatCurrency(submission.payment?.refundedAmount || 0)}
                       </span>
                     </div>
                   ) : null}
@@ -975,9 +1043,13 @@ export function StoreOrderDetailView({
                       ? submission.payment?.provider
                         ? `Collected via ${submission.payment.provider}.`
                         : "Payment captured for this storefront order."
-                      : pay === "Pending"
-                        ? "Waiting for shopper payment."
-                        : "No payment collected on the storefront yet."}
+                      : pay === "Partially refunded"
+                        ? "Part of this payment was returned to the shopper."
+                        : pay === "Refunded"
+                          ? "This payment was fully refunded."
+                          : pay === "Pending"
+                            ? "Waiting for shopper payment."
+                            : "No payment collected on the storefront yet."}
                   </p>
                 </div>
               </div>
@@ -1299,6 +1371,12 @@ export function StoreOrderDetailView({
           const next = nextRows.find((row) => row.id === submission.id);
           if (next) setSubmission(next);
         }}
+      />
+      <StoreOrderRefundDialog
+        open={refundOpen}
+        onOpenChange={setRefundOpen}
+        submission={submission}
+        onRefunded={(next) => setSubmission(next)}
       />
       </div>
     </div>

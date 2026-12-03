@@ -191,6 +191,42 @@
   }
 }
 
+@keyframes loader-fade-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes loader-mark-bar-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  40% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes loader-mark-shell-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+
 .loader-orbit {
   animation: loader-orbit 1.1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
@@ -206,6 +242,46 @@
 
 .loader-fade-up {
   animation: loader-fade-up 0.45s ease-out both;
+}
+
+.loader-fade-out {
+  animation: loader-fade-out 0.3s ease-in forwards;
+  pointer-events: none;
+}
+
+.loader-mark-shell {
+  animation: loader-mark-shell-pulse 2.2s ease-in-out infinite;
+}
+
+.loader-mark-bar {
+  transform-origin: left center;
+  animation: loader-mark-bar-pulse 1.35s ease-in-out infinite;
+}
+
+.loader-mark-bar-1 {
+  animation-delay: 0ms;
+}
+
+.loader-mark-bar-2 {
+  animation-delay: 160ms;
+}
+
+.loader-mark-bar-3 {
+  animation-delay: 320ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader-mark-shell,
+  .loader-mark-bar,
+  .loader-orbit,
+  .loader-orbit-reverse,
+  .loader-breathe {
+    animation: none !important;
+  }
+
+  .loader-mark-bar {
+    opacity: 1;
+  }
 }
 
 .glass {

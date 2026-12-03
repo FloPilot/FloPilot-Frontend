@@ -91,6 +91,10 @@ function itemCount(submission: ClientStoreSubmission) {
 }
 
 function paymentLabel(submission: ClientStoreSubmission) {
+  if (submission.payment?.status === "refunded") return "Refunded";
+  if (submission.payment?.status === "partially_refunded") {
+    return "Partially refunded";
+  }
   if (submission.payment?.status === "paid") return "Paid";
   if (submission.status === "awaiting_payment") return "Pending";
   if (submission.status === "cancelled") return "Cancelled";
@@ -117,6 +121,9 @@ function fulfillmentLabel(submission: ClientStoreSubmission) {
 
 function paymentTone(label: string) {
   if (label === "Paid") return "bg-[#e3e3e3] text-[#303030]";
+  if (label === "Refunded" || label === "Partially refunded") {
+    return "bg-[#fdf2f2] text-[#8f1f1f] border border-[#f0c9c9]";
+  }
   if (label === "Pending") return "bg-[#fff8eb] text-[#8a6116] border border-[#f1d9a5]";
   if (label === "Failed" || label === "Cancelled") {
     return "bg-white text-[#616161] border border-[#e3e3e3]";

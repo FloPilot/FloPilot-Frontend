@@ -435,13 +435,31 @@ export type ClientStoreSubmission = {
   excludedCount?: number;
   subtotal: number;
   payment?: {
-    status?: "pending" | "paid" | "failed";
+    status?:
+      | "pending"
+      | "paid"
+      | "failed"
+      | "partially_refunded"
+      | "refunded";
     provider?: string;
     amount?: number;
+    /** Store credit applied at checkout (dollars). */
+    creditApplied?: number;
+    cartSubtotal?: number;
     paidAt?: string | null;
     checkoutSessionId?: string | null;
+    paymentIntentId?: string | null;
+    stripeAccountId?: string | null;
     applicationFeeCents?: number | null;
     platformFeePercent?: number | null;
+    /** Total refunded so far (card + restored credit). */
+    refundedAmount?: number;
+    stripeRefundedAmount?: number;
+    creditRefundedAmount?: number;
+    refundIds?: string[];
+    refundedAt?: string | null;
+    lastRefundReason?: string | null;
+    lastRefundAuthor?: string | null;
   };
   /** Internal shop notes on this storefront order. */
   staffNotes?: ClientStoreSubmissionStaffNote[];

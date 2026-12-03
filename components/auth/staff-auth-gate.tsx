@@ -1,15 +1,19 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/components/providers/auth-provider";
 import { AppLoadingScreen } from "@/components/ui/app-loading-screen";
+
+const EXIT_MS = 300;
 
 export function StaffAuthGate({ children }: { children: React.ReactNode }) {
   const { user, profile, loading, configured, refreshProfile } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const recoveryAttempted = useRef(false);
+  const [entered, setEntered] = useState(false);
+  const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
     if (loading) return;
@@ -55,6 +59,24 @@ export function StaffAuthGate({ children }: { children: React.ReactNode }) {
     }
   }, [user, profile, loading, configured, router, pathname, refreshProfile]);
 
+  const staffReady =
+    configured && !loading && Boolean(user) && profile?.type === "staff";
+
+  useEffect(() => {
+    if (!staffReady) {
+      setEntered(false);
+      setExiting(false);
+      return;
+    }
+
+    setExiting(true);
+    const timer = window.setTimeout(() => {
+      setEntered(true);
+    }, EXIT_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [staffReady]);
+
   if (!configured) {
     return (
       <div className="flex flex-1 items-center justify-center p-8">
@@ -69,26 +91,20 @@ export function StaffAuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (loading || !user) {
-    return <AppLoadingScreen fullScreen label="Loading your workspace…" />;
+  if (entered) {
+    return children;
   }
 
-  if (!profile || profile.type === "none") {
-    return (
-      <AppLoadingScreen
-        fullScreen
-        label={
-          profile?.needsRegistration
-            ? "Setting up your account…"
-            : "Loading your workspace…"
-        }
-      />
-    );
-  }
+  const label =
+    profile?.type === "none" && profile.needsRegistration
+      ? "Setting up your account…"
+      : "Loading your workspace…";
 
-  if (profile.type !== "staff") {
-    return <AppLoadingScreen fullScreen label="Loading your workspace…" />;
-  }
-
-  return children;
+  return (
+    <AppLoadingScreen
+      fullScreen
+      exiting={exiting}
+      label={label}
+    />
+  );
 }

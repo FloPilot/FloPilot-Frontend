@@ -2903,6 +2903,35 @@ export async function updateClientStoreSubmissionShopper(
   });
 }
 
+export async function refundClientStoreSubmission(
+  token: string,
+  input: {
+    submissionId: string;
+    /** Dollars. Omit for a full remaining refund. */
+    amount?: number;
+    reason?: string;
+  }
+) {
+  return callApi<{
+    submission: import("@/lib/client-stores").ClientStoreSubmission;
+    refund: {
+      amount: number;
+      stripeAmount: number;
+      creditAmount: number;
+      fullyRefunded: boolean;
+      stripeRefundId: string | null;
+    };
+  }>("refundClientStoreSubmission", {
+    method: "POST",
+    token,
+    body: {
+      submissionId: input.submissionId,
+      ...(input.amount != null ? { amount: input.amount } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+    },
+  });
+}
+
 export async function convertClientStoreSubmission(
   token: string,
   input: {
