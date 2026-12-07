@@ -48,6 +48,7 @@ import {
   getClientStoreInventoryQty,
   getEnabledColorVariants,
   getMockupsForColor,
+  getOrderedMockupUrls,
   getPrimaryMockupUrl,
   normalizeClientStoreFulfillmentMode,
   normalizeClientStoreInventoryLevels,
@@ -742,7 +743,8 @@ export function StoreProductEditor({
       colorVariants: variants,
       colors: variants.map((variant) => variant.name),
       color: variants[0]?.name || "",
-      mockupUrl: variants[0]?.mockupUrls?.[0] || "",
+      mockupUrl:
+        (variants[0] ? getOrderedMockupUrls(variants[0])[0] : undefined) || "",
     });
     setError(null);
     setMode("mockups");
@@ -794,9 +796,11 @@ export function StoreProductEditor({
         draftRef.current.color ||
         "",
       mockupUrl:
-        variants
-          .find((variant) => variant.enabled !== false)
-          ?.mockupUrls?.find(Boolean) ||
+        getOrderedMockupUrls(
+          variants.find((variant) => variant.enabled !== false) || {
+            mockupUrls: [],
+          }
+        )[0] ||
         draftRef.current.mockupUrl ||
         "",
     });
@@ -809,7 +813,7 @@ export function StoreProductEditor({
     updateDraft({
       colorVariants: next,
       mockupUrl:
-        (firstEnabled?.mockupUrls || []).find(Boolean) ||
+        (firstEnabled ? getOrderedMockupUrls(firstEnabled)[0] : undefined) ||
         draftRef.current.mockupUrl ||
         "",
     });

@@ -76,7 +76,6 @@ import {
   isApproxDefaultTransform,
   STORE_MOCKUP_EXPORT_SIZE,
   transformFromPreset,
-  transformsApproxEqual,
   type GarmentBlankView,
 } from "@/lib/order-design-mockup";
 import { getDesignPlacementPresets } from "@/lib/shop-settings";
@@ -341,6 +340,9 @@ export const StoreProductDesignStudio = forwardRef<
   );
   const designRef = useRef(design);
   designRef.current = design;
+  const variantsRef = useRef(variants);
+  variantsRef.current = variants;
+  const clarifyTokenRef = useRef(0);
 
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(() => {
     const layers = normalizeArtLayers(designProp);
@@ -349,6 +351,8 @@ export const StoreProductDesignStudio = forwardRef<
   const [activeVariantId, setActiveVariantId] = useState(
     enabledVariants[0]?.id || ""
   );
+  const activeVariantIdRef = useRef(activeVariantId);
+  activeVariantIdRef.current = activeVariantId;
   const [blankView, setBlankView] = useState<BlankView>(
     designProp?.blankView === "back" ? "back" : "front"
   );
@@ -666,46 +670,28 @@ export const StoreProductDesignStudio = forwardRef<
     return synced;
   };
 
+  /**
+   * Flatten live layer transforms onto the blank. Always uses the on-canvas
+   * positions — never silently remaps to a placement preset at export time
+   * (that caused logos to jump when saving while art was still selected).
+   */
   const composeViewForVariant = async (
     variant: ClientStoreColorVariant,
     view: BlankView,
-    art: ClientStoreViewArt
+    art: ClientStoreViewArt,
+    options?: { compress?: boolean }
   ): Promise<string> => {
     const viewSlot = VIEW_SLOT[view];
     const stageMode = art.stageMode === "color" ? "color" : "garment";
-    let layers = normalizeArtLayers(art);
-    const preset =
-      stageMode === "color"
-        ? null
-        : placements.find((entry) => entry.id === art.placementPresetId) ||
-          (view === blankView ? activePreset : null) ||
-          null;
-    // Safety net: Placement says left chest (etc.) but layer transform is still
-    // the stock center default — honor the preset so the export matches the UI.
-    if (preset) {
-      const presetTransform = transformFromPreset(preset);
-      if (!transformsApproxEqual(presetTransform, defaultTransform())) {
-        let changed = false;
-        layers = layers.map((layer) => {
-          if (!isApproxDefaultTransform(layer.transform)) return layer;
-          changed = true;
-          return { ...layer, transform: presetTransform };
-        });
-        if (changed && view === blankView) {
-          commitDesign(designWithLayers(designRef.current, layers));
-        }
-      }
-    }
-    const selected =
-      (view === blankView
-        ? layers.find((layer) => layer.id === selectedLayerId)
-        : null) ||
-      layers[layers.length - 1] ||
-      null;
+    const layers = normalizeArtLayers(art);
+    const composedLayers = artLayersForCompose(layers);
+    const top = composedLayers[composedLayers.length - 1];
     const transform =
-      selected?.transform ||
+      top?.transform ||
       art.transform ||
-      (preset ? transformFromPreset(preset) : defaultTransform());
+      (stageMode === "color"
+        ? defaultColorStageTransform()
+        : defaultTransform());
     const composed = await composeDesignMockup({
       blankImageUrl:
         stageMode === "color"
@@ -714,76 +700,96 @@ export const StoreProductDesignStudio = forwardRef<
       blankColorHex: resolveVariantHex(variant),
       stageMode,
       applyColorOverlay: false,
-      artworkUrl: activeLayerUrl(selected) || art.artworkUrl,
+      artworkUrl: top?.url || art.artworkUrl,
       transform,
-      artworkLayers: artLayersForCompose(layers),
+      artworkLayers: composedLayers,
       // Export sharper than the live 720 stage so storefront logos stay clear.
       size: STORE_MOCKUP_EXPORT_SIZE,
     });
+    if (options?.compress === false) return composed;
     return compressStoreMockupDataUrl(composed);
   };
 
-  /** Compose then sharpen — used by Save and apply so published mockups stay crisp. */
+  /**
+   * Compose at export resolution, then sharpen once. Skip the pre-enhance
+   * compress pass so we don't soft-encode and re-upscale mush.
+   */
   const composeAndClarifyView = async (
     variant: ClientStoreColorVariant,
     view: BlankView,
     art: ClientStoreViewArt
   ): Promise<string> => {
-    const compressed = await composeViewForVariant(variant, view, art);
+    const raw = await composeViewForVariant(variant, view, art, {
+      compress: false,
+    });
     try {
-      const enhanced = await enhanceMockupClarity(compressed);
+      const enhanced = await enhanceMockupClarity(raw, {
+        maxEdge: STORE_MOCKUP_EXPORT_SIZE,
+        amount: 0.95,
+      });
       return enhanced.dataUrl;
     } catch {
-      return compressed;
+      return compressStoreMockupDataUrl(raw);
     }
   };
 
-  /** One-click: compose the current face, sharpen it, and write the mockup slot. */
-  const handleMakeClearer = async () => {
-    if (!activeVariant) return;
-    if (!hasAnyViewArtwork) {
-      onError("Add artwork before making the image clearer.");
-      return;
-    }
-    setBusy("Making clearer…");
-    onError(null);
-    setMessage(null);
-    try {
-      const snapshot = syncActiveViewArt();
-      const art = snapshot.viewArt?.[blankView];
-      if (!viewArtComposable(art)) {
-        onError(
-          `Add artwork on the ${blankView} before making this view clearer.`
-        );
-        return;
-      }
-      const enhancedUrl = await composeAndClarifyView(
-        activeVariant,
-        blankView,
-        art!
-      );
-      const viewSlot = VIEW_SLOT[blankView];
-      const nextVariant: ClientStoreColorVariant = {
-        ...activeVariant,
-        blankMockupUrls: recordBlank(activeVariant, viewSlot),
-        mockupUrls: setMockupSlot(
-          activeVariant.mockupUrls || [],
-          viewSlot,
-          enhancedUrl
-        ),
-      };
-      onVariantsChange(
-        variants.map((variant) =>
-          variant.id === activeVariant.id ? nextVariant : variant
-        )
-      );
+  /**
+   * Deselect commits the live overlay into a crisp mockup slot so placement
+   * matches what the customer sees — no separate "Make clearer" step.
+   */
+  const commitClarifiedActiveView = async (
+    reason: "deselect" | "save"
+  ): Promise<string | null> => {
+    const variantId = activeVariantIdRef.current;
+    const currentVariants = variantsRef.current;
+    const variant =
+      currentVariants.find((entry) => entry.id === variantId) || null;
+    if (!variant) return null;
+    const token = ++clarifyTokenRef.current;
+    const snapshot = syncActiveViewArt();
+    const art = snapshot.viewArt?.[blankView];
+    if (!viewArtComposable(art)) return null;
+    const enhancedUrl = await composeAndClarifyView(variant, blankView, art!);
+    if (token !== clarifyTokenRef.current) return enhancedUrl;
+    if (activeVariantIdRef.current !== variantId) return enhancedUrl;
+    const viewSlot = VIEW_SLOT[blankView];
+    const latest = variantsRef.current;
+    const latestVariant =
+      latest.find((entry) => entry.id === variantId) || variant;
+    const nextVariant: ClientStoreColorVariant = {
+      ...latestVariant,
+      blankMockupUrls: recordBlank(latestVariant, viewSlot),
+      mockupUrls: setMockupSlot(
+        latestVariant.mockupUrls || [],
+        viewSlot,
+        enhancedUrl
+      ),
+    };
+    onVariantsChange(
+      latest.map((entry) =>
+        entry.id === variantId ? nextVariant : entry
+      )
+    );
+    if (reason === "deselect") {
       setMessage(
-        `Made the ${blankView} mockup clearer for ${activeVariant.name}.`
+        `Locked ${blankView} art in place for ${nextVariant.name} — crisp & ready.`
       );
-    } catch {
-      onError("Could not make this mockup clearer.");
-    } finally {
-      setBusy(null);
+    }
+    return enhancedUrl;
+  };
+
+  const handleSelectLayer = (id: string | null) => {
+    const wasSelected = Boolean(selectedLayerId);
+    setSelectedLayerId(id);
+    // Clicking off selected art: bake + clarify at the live position.
+    if (id === null && wasSelected && hasArtwork && !busy) {
+      void (async () => {
+        try {
+          await commitClarifiedActiveView("deselect");
+        } catch {
+          // Preview deselect still works; Save will retry clarity.
+        }
+      })();
     }
   };
 
@@ -869,6 +875,10 @@ export const StoreProductDesignStudio = forwardRef<
       onError("Upload artwork before saving.");
       return false;
     }
+    // Flush selection + cancel any in-flight click-off clarify so Save owns
+    // the mockup write and uses the live on-canvas transforms.
+    clarifyTokenRef.current += 1;
+    setSelectedLayerId(null);
     setBusy("Saving mockup…");
     onError(null);
     setMessage(null);
@@ -910,6 +920,8 @@ export const StoreProductDesignStudio = forwardRef<
       onError("Upload artwork before applying.");
       return false;
     }
+    clarifyTokenRef.current += 1;
+    setSelectedLayerId(null);
     setBusy("Applying to all colors…");
     onError(null);
     setMessage(null);
@@ -1103,7 +1115,7 @@ export const StoreProductDesignStudio = forwardRef<
               stageBg={stageBg}
               layers={artLayers}
               selectedLayerId={selectedLayerId}
-              onSelectLayer={setSelectedLayerId}
+              onSelectLayer={handleSelectLayer}
               onChangeTransform={handleChangeLayerTransform}
               onArtworkFile={(file) => handleArtUpload(file)}
               className="max-w-[min(100%,720px)]"
@@ -1277,24 +1289,11 @@ export const StoreProductDesignStudio = forwardRef<
                   Edit image
                 </Button>
               ) : null}
-              {hasAnyViewArtwork ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={Boolean(busy)}
-                  className={cn(
-                    dashboardControlClass,
-                    "h-10 w-full justify-center"
-                  )}
-                  onClick={() => void handleMakeClearer()}
-                >
-                  {busy === "Making clearer…" ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="size-3.5" />
-                  )}
-                  Make clearer
-                </Button>
+              {hasArtwork ? (
+                <p className={dashboardTaskDetailClass}>
+                  Click off the logo to lock placement. Save and apply exports
+                  the crisp, high-quality mockup automatically.
+                </p>
               ) : null}
               {detectedPmsNote ? (
                 <p className="rounded-lg border border-[#ebebeb] bg-[#fafafa] px-3 py-2 text-[12px] text-[#616161]">
@@ -1309,7 +1308,7 @@ export const StoreProductDesignStudio = forwardRef<
             <DesignStudioLayersPanel
               layers={layerRows}
               selectedId={selectedLayerId}
-              onSelect={setSelectedLayerId}
+              onSelect={handleSelectLayer}
               onDelete={handleDeleteLayer}
             />
 

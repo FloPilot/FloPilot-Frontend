@@ -5,10 +5,10 @@
  */
 
 /** Match store mockup payload ceiling used by compressStoreMockupDataUrl. */
-export const MAX_ENHANCED_MOCKUP_BYTES = 320 * 1024;
+export const MAX_ENHANCED_MOCKUP_BYTES = 450 * 1024;
 
 /** Target long edge after enhance (keeps logos crisp on storefront grids). */
-export const ENHANCED_MOCKUP_MAX_EDGE = 1200;
+export const ENHANCED_MOCKUP_MAX_EDGE = 1400;
 
 function dataUrlByteSize(dataUrl: string): number {
   const comma = dataUrl.indexOf(",");
@@ -72,12 +72,12 @@ function encodeWithinBudget(
   maxBytes: number
 ): string {
   const tryFormats: Array<{ type: string; startQ: number; floorQ: number }> = [
-    { type: "image/webp", startQ: 0.92, floorQ: 0.55 },
-    { type: "image/jpeg", startQ: 0.92, floorQ: 0.48 },
+    { type: "image/webp", startQ: 0.96, floorQ: 0.62 },
+    { type: "image/jpeg", startQ: 0.95, floorQ: 0.58 },
   ];
 
   for (const format of tryFormats) {
-    for (let q = format.startQ; q >= format.floorQ; q -= 0.06) {
+    for (let q = format.startQ; q >= format.floorQ; q -= 0.04) {
       const next = canvas.toDataURL(format.type, q);
       if (
         next.startsWith(`data:${format.type}`) &&
@@ -91,9 +91,9 @@ function encodeWithinBudget(
   // Last resort: shrink the canvas until something fits.
   const shrink = document.createElement("canvas");
   const ctx = shrink.getContext("2d");
-  if (!ctx) return canvas.toDataURL("image/jpeg", 0.5);
+  if (!ctx) return canvas.toDataURL("image/jpeg", 0.6);
   let edge = Math.max(canvas.width, canvas.height);
-  while (edge >= 480) {
+  while (edge >= 640) {
     const scale = edge / Math.max(canvas.width, canvas.height);
     shrink.width = Math.max(1, Math.round(canvas.width * scale));
     shrink.height = Math.max(1, Math.round(canvas.height * scale));
@@ -101,13 +101,13 @@ function encodeWithinBudget(
     ctx.imageSmoothingQuality = "high";
     ctx.clearRect(0, 0, shrink.width, shrink.height);
     ctx.drawImage(canvas, 0, 0, shrink.width, shrink.height);
-    for (let q = 0.86; q >= 0.42; q -= 0.08) {
+    for (let q = 0.9; q >= 0.55; q -= 0.06) {
       const next = shrink.toDataURL("image/jpeg", q);
       if (dataUrlByteSize(next) <= maxBytes) return next;
     }
-    edge = Math.floor(edge * 0.75);
+    edge = Math.floor(edge * 0.82);
   }
-  return shrink.toDataURL("image/jpeg", 0.42);
+  return shrink.toDataURL("image/jpeg", 0.55);
 }
 
 /** Separable box blur into a new buffer (RGBA). */
@@ -208,7 +208,7 @@ export async function enhanceMockupClarity(
 ): Promise<EnhanceMockupClarityResult> {
   const maxEdge = options?.maxEdge ?? ENHANCED_MOCKUP_MAX_EDGE;
   const maxBytes = options?.maxBytes ?? MAX_ENHANCED_MOCKUP_BYTES;
-  const amount = options?.amount ?? 0.85;
+  const amount = options?.amount ?? 0.95;
 
   const loaded = await loadImageForEnhance(sourceUrl);
   try {
@@ -220,11 +220,12 @@ export async function enhanceMockupClarity(
     }
 
     const longest = Math.max(srcW, srcH);
-    // Upscale soft small exports (up to 2×); clamp oversized photos to maxEdge.
+    // Prefer sharpening at native/export size. Only upscale soft small sources
+    // (cap 1.5×) so we don't invent detail; clamp oversized photos to maxEdge.
     const scale =
-      longest < maxEdge
-        ? Math.min(2, maxEdge / longest)
-        : maxEdge / longest;
+      longest < maxEdge * 0.85
+        ? Math.min(1.5, maxEdge / longest)
+        : Math.min(1, maxEdge / longest);
     const width = Math.max(1, Math.round(srcW * scale));
     const height = Math.max(1, Math.round(srcH * scale));
 
@@ -241,7 +242,7 @@ export async function enhanceMockupClarity(
     // Mild contrast lift before sharpen keeps washed logos from looking soft.
     const imageData = ctx.getImageData(0, 0, width, height);
     const pixels = imageData.data;
-    const contrast = 1.06;
+    const contrast = 1.08;
     const intercept = 128 * (1 - contrast);
     for (let i = 0; i < pixels.length; i += 4) {
       pixels[i] = Math.max(0, Math.min(255, pixels[i] * contrast + intercept));
@@ -255,7 +256,7 @@ export async function enhanceMockupClarity(
       );
     }
 
-    const sharpened = applyUnsharpMask(imageData, amount, 1, 2);
+    const sharpened = applyUnsharpMask(imageData, amount, 1, 1);
     ctx.putImageData(sharpened, 0, 0);
 
     const dataUrl = encodeWithinBudget(canvas, maxBytes);

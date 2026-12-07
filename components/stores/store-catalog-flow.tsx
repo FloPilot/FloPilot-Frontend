@@ -2,14 +2,29 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  closestCenter,
+  DndContext,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  rectSortingStrategy,
+  SortableContext,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
   ArrowLeft,
   Check,
+  GripVertical,
   ImagePlus,
   Loader2,
   Package,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   Upload,
   Wand2,
@@ -24,6 +39,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { ClientStoreColorVariant, ClientStoreSizeOption } from "@/lib/client-stores";
+import { normalizeMockupDisplayOrder } from "@/lib/client-stores";
 import { readStoreMockupDataUrl } from "@/lib/artwork-preview";
 import {
   dashboardGhostButtonClass,
@@ -507,6 +523,119 @@ export function StoreCatalogConfigureStep({
 
 const SLOT_LABELS = ["Front", "Back", "Extra"];
 
+function slotLabel(slot: number): string {
+  return SLOT_LABELS[slot] || `Angle ${slot + 1}`;
+}
+
+function SortableMockupCard({
+  id,
+  slot,
+  url,
+  isPrimary,
+  isUploading,
+  uploading,
+  onUpload,
+  onClear,
+}: {
+  id: string;
+  slot: number;
+  url: string;
+  isPrimary: boolean;
+  isUploading: boolean;
+  uploading: boolean;
+  onUpload: () => void;
+  onClear: () => void;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id, disabled: !url });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+      }}
+      className={cn(
+        "overflow-hidden rounded-xl border bg-[#f4f4f5]",
+        isPrimary ? "border-brand-primary ring-2 ring-brand-primary/25" : "border-[#e3e3e3]",
+        isDragging && "relative z-20 shadow-[0_10px_28px_rgba(26,26,26,0.14)]"
+      )}
+    >
+      <div className="relative flex aspect-square items-center justify-center">
+        {url ? (
+          <button
+            type="button"
+            className={cn(
+              "absolute left-2 top-2 z-10 inline-flex size-7 cursor-grab items-center justify-center rounded-md border border-[#e3e3e3] bg-white/95 text-[#8a8a8a] shadow-sm",
+              "hover:bg-white hover:text-[#303030] active:cursor-grabbing",
+              isDragging && "cursor-grabbing"
+            )}
+            aria-label={`Reorder ${slotLabel(slot)}`}
+            {...attributes}
+            {...listeners}
+          >
+            <GripVertical className="size-3.5" />
+          </button>
+        ) : null}
+        {isPrimary ? (
+          <span className="absolute right-2 top-2 z-10 rounded-md bg-brand-primary px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+            Storefront first
+          </span>
+        ) : null}
+        {isUploading ? (
+          <div className="flex flex-col items-center gap-2">
+            <Loader2 className="size-5 animate-spin text-[#8a8a8a]" />
+            <p className="text-[12px] text-[#8a8a8a]">Preparing…</p>
+          </div>
+        ) : url ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={url} alt="" className="size-full object-contain p-2" />
+        ) : (
+          <div className="flex flex-col items-center gap-2 px-3 text-center">
+            <ImagePlus className="size-5 text-[#c0c0c4]" />
+            <p className="text-[12px] text-[#8a8a8a]">{slotLabel(slot)}</p>
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-[#ebebeb] bg-white px-2.5 py-2">
+        <p className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#303030]">
+          {slotLabel(slot)}
+          {isPrimary ? (
+            <span className="ml-1 font-normal text-[#8a8a8a]">· preview</span>
+          ) : null}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={uploading}
+          className="h-8 rounded-lg border-[#e3e3e3] px-2.5 text-[11px]"
+          onClick={onUpload}
+        >
+          <Upload className="size-3" />
+          {url ? "Replace" : "Upload"}
+        </Button>
+        {url ? (
+          <button
+            type="button"
+            disabled={uploading}
+            className="rounded-lg p-1.5 text-[#8a8a8a] hover:bg-[#f4f4f5] hover:text-red-700"
+            onClick={onClear}
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function StoreCatalogMockupsStep({
   variants,
   onVariantsChange,
@@ -528,13 +657,12 @@ export function StoreCatalogMockupsStep({
     variantId: string;
     slot: number;
   } | null>(null);
-  const [clarifyingSlot, setClarifyingSlot] = useState<{
-    variantId: string;
-    slot: number;
-  } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [activeVariantId, setActiveVariantId] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
+  );
 
   const activeVariant =
     variants.find((variant) => variant.id === activeVariantId) || null;
@@ -558,20 +686,89 @@ export function StoreCatalogMockupsStep({
     return Math.min(6, Math.max(2, max));
   }, [variants]);
 
+  const activeSlotCount = Math.max(
+    slotCount,
+    activeVariant?.mockupUrls.length || 2
+  );
+
+  const displayOrder = useMemo(() => {
+    if (!activeVariant) return [] as number[];
+    const urls = [...(activeVariant.mockupUrls || [])];
+    while (urls.length < activeSlotCount) urls.push("");
+    return normalizeMockupDisplayOrder(
+      urls,
+      activeVariant.mockupDisplayOrder
+    );
+  }, [activeVariant, activeSlotCount]);
+
+  const orderedSlots = useMemo(() => {
+    if (!activeVariant) return [] as number[];
+    const urls = activeVariant.mockupUrls || [];
+    const orderedFilled = displayOrder.filter((slot) =>
+      Boolean((urls[slot] || "").trim())
+    );
+    const emptySlots: number[] = [];
+    for (let slot = 0; slot < activeSlotCount; slot += 1) {
+      if ((urls[slot] || "").trim()) continue;
+      emptySlots.push(slot);
+    }
+    return [...orderedFilled, ...emptySlots];
+  }, [activeVariant, activeSlotCount, displayOrder]);
+
+  const patchVariant = (
+    variantId: string,
+    patch: Partial<ClientStoreColorVariant> | ((variant: ClientStoreColorVariant) => ClientStoreColorVariant)
+  ) => {
+    onVariantsChange(
+      variants.map((variant) => {
+        if (variant.id !== variantId) return variant;
+        return typeof patch === "function" ? patch(variant) : { ...variant, ...patch };
+      })
+    );
+  };
+
   const updateVariantUrls = (
     variantId: string,
     updater: (urls: string[]) => string[]
   ) => {
-    onVariantsChange(
-      variants.map((variant) =>
-        variant.id === variantId
-          ? {
-              ...variant,
-              mockupUrls: updater([...(variant.mockupUrls || [])]),
-            }
-          : variant
-      )
+    patchVariant(variantId, (variant) => {
+      const nextUrls = updater([...(variant.mockupUrls || [])]);
+      const nextOrder = normalizeMockupDisplayOrder(
+        nextUrls,
+        variant.mockupDisplayOrder
+      );
+      const orderIsDefault = nextOrder.every(
+        (slot, index) => slot === index
+      );
+      return {
+        ...variant,
+        mockupUrls: nextUrls,
+        mockupDisplayOrder:
+          nextOrder.length > 1 && !orderIsDefault ? nextOrder : undefined,
+      };
+    });
+  };
+
+  const handleMockupDragEnd = (event: DragEndEvent) => {
+    if (!activeVariant) return;
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const current = orderedSlots.filter((slot) =>
+      Boolean((activeVariant.mockupUrls[slot] || "").trim())
     );
+    const oldIndex = current.findIndex(
+      (slot) => `mockup-${activeVariant.id}-${slot}` === String(active.id)
+    );
+    const newIndex = current.findIndex(
+      (slot) => `mockup-${activeVariant.id}-${slot}` === String(over.id)
+    );
+    if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return;
+    const nextOrder = arrayMove(current, oldIndex, newIndex);
+    const orderIsDefault = nextOrder.every((slot, index) => slot === index);
+    patchVariant(activeVariant.id, {
+      mockupDisplayOrder:
+        nextOrder.length > 1 && !orderIsDefault ? nextOrder : undefined,
+    });
   };
 
   const confirmDeleteColor = () => {
@@ -603,10 +800,18 @@ export function StoreCatalogMockupsStep({
         );
         return;
       }
+      // Auto-sharpen on upload so manual mockups stay crisp without a
+      // separate "Make clearer" step.
+      let finalUrl = previewUrl;
+      try {
+        finalUrl = (await enhanceMockupClarity(previewUrl)).dataUrl;
+      } catch {
+        finalUrl = previewUrl;
+      }
       updateVariantUrls(uploadTarget.variantId, (urls) => {
         const next = [...urls];
         while (next.length <= uploadTarget.slot) next.push("");
-        next[uploadTarget.slot] = previewUrl;
+        next[uploadTarget.slot] = finalUrl;
         return next;
       });
     } catch {
@@ -614,33 +819,6 @@ export function StoreCatalogMockupsStep({
     } finally {
       setUploading(false);
       setUploadTarget(null);
-    }
-  };
-
-  const handleMakeClearer = async (
-    variantId: string,
-    slot: number,
-    url: string
-  ) => {
-    if (!url.trim()) return;
-    setClarifyingSlot({ variantId, slot });
-    onError(null);
-    try {
-      const enhanced = await enhanceMockupClarity(url);
-      updateVariantUrls(variantId, (urls) => {
-        const next = [...urls];
-        while (next.length <= slot) next.push("");
-        next[slot] = enhanced.dataUrl;
-        return next;
-      });
-    } catch (err) {
-      onError(
-        err instanceof Error
-          ? err.message
-          : "Could not make this mockup clearer."
-      );
-    } finally {
-      setClarifyingSlot(null);
     }
   };
 
@@ -665,7 +843,8 @@ export function StoreCatalogMockupsStep({
         <p className="mt-1 text-[13px] leading-relaxed text-[#5a6478]">
           Supplier blanks are prefilled for each selected color. Use Mockup
           builder to place a logo once and apply it across every color — or
-          upload finished mockups manually below.
+          upload finished mockups manually below. Drag images to choose which
+          angle shoppers see first on the storefront.
         </p>
       </div>
 
@@ -751,7 +930,9 @@ export function StoreCatalogMockupsStep({
                 {activeVariant.name}
               </h4>
               <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-                Front and back recommended. Add more angles if needed.
+                Drag to set storefront order. The first image is the product
+                card and gallery preview — even when colors are listed
+                separately.
               </p>
             </div>
             <Button
@@ -769,111 +950,62 @@ export function StoreCatalogMockupsStep({
             </Button>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {Array.from({ length: Math.max(slotCount, activeVariant.mockupUrls.length || 2) }).map(
-              (_, slot) => {
-                const url = activeVariant.mockupUrls[slot] || "";
-                const label = SLOT_LABELS[slot] || `Angle ${slot + 1}`;
-                const isUploading =
-                  uploading &&
-                  uploadTarget?.variantId === activeVariant.id &&
-                  uploadTarget.slot === slot;
-                const isClarifying =
-                  clarifyingSlot?.variantId === activeVariant.id &&
-                  clarifyingSlot.slot === slot;
-                const slotBusy = isUploading || isClarifying;
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragEnd={handleMockupDragEnd}
+          >
+            <SortableContext
+              items={orderedSlots
+                .filter((slot) =>
+                  Boolean((activeVariant.mockupUrls[slot] || "").trim())
+                )
+                .map((slot) => `mockup-${activeVariant.id}-${slot}`)}
+              strategy={rectSortingStrategy}
+            >
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {orderedSlots.map((slot, position) => {
+                  const url = activeVariant.mockupUrls[slot] || "";
+                  const isUploading =
+                    uploading &&
+                    uploadTarget?.variantId === activeVariant.id &&
+                    uploadTarget.slot === slot;
+                  const filledBefore = orderedSlots
+                    .slice(0, position)
+                    .filter((entry) =>
+                      Boolean((activeVariant.mockupUrls[entry] || "").trim())
+                    ).length;
+                  const isPrimary = Boolean(url) && filledBefore === 0;
 
-                return (
-                  <div
-                    key={`${activeVariant.id}-${slot}`}
-                    className="overflow-hidden rounded-xl border border-[#e3e3e3] bg-[#f4f4f5]"
-                  >
-                    <div className="flex aspect-square items-center justify-center">
-                      {slotBusy ? (
-                        <div className="flex flex-col items-center gap-2">
-                          <Loader2 className="size-5 animate-spin text-[#8a8a8a]" />
-                          <p className="text-[12px] text-[#8a8a8a]">
-                            {isClarifying ? "Making clearer…" : "Preparing…"}
-                          </p>
-                        </div>
-                      ) : url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={url}
-                          alt=""
-                          className="size-full object-contain p-2"
-                        />
-                      ) : (
-                        <div className="flex flex-col items-center gap-2 px-3 text-center">
-                          <ImagePlus className="size-5 text-[#c0c0c4]" />
-                          <p className="text-[12px] text-[#8a8a8a]">{label}</p>
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 border-t border-[#ebebeb] bg-white px-2.5 py-2">
-                      <p className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#303030]">
-                        {label}
-                      </p>
-                      {url ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={uploading || Boolean(clarifyingSlot)}
-                          className="h-8 rounded-lg border-[#e3e3e3] px-2.5 text-[11px]"
-                          onClick={() =>
-                            void handleMakeClearer(
-                              activeVariant.id,
-                              slot,
-                              url
-                            )
-                          }
-                        >
-                          {isClarifying ? (
-                            <Loader2 className="size-3 animate-spin" />
-                          ) : (
-                            <Sparkles className="size-3" />
-                          )}
-                          Make clearer
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={uploading || Boolean(clarifyingSlot)}
-                        className="h-8 rounded-lg border-[#e3e3e3] px-2.5 text-[11px]"
-                        onClick={() => {
-                          setUploadTarget({
-                            variantId: activeVariant.id,
-                            slot,
-                          });
-                          fileInputRef.current?.click();
-                        }}
-                      >
-                        <Upload className="size-3" />
-                        {url ? "Replace" : "Upload"}
-                      </Button>
-                      {url ? (
-                        <button
-                          type="button"
-                          disabled={uploading || Boolean(clarifyingSlot)}
-                          className="rounded-lg p-1.5 text-[#8a8a8a] hover:bg-[#f4f4f5] hover:text-red-700"
-                          onClick={() =>
-                            updateVariantUrls(activeVariant.id, (urls) => {
-                              const next = [...urls];
-                              next[slot] = "";
-                              return next;
-                            })
-                          }
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              }
-            )}
-          </div>
+                  return (
+                    <SortableMockupCard
+                      key={`${activeVariant.id}-${slot}`}
+                      id={`mockup-${activeVariant.id}-${slot}`}
+                      slot={slot}
+                      url={url}
+                      isPrimary={isPrimary}
+                      isUploading={isUploading}
+                      uploading={uploading}
+                      onUpload={() => {
+                        setUploadTarget({
+                          variantId: activeVariant.id,
+                          slot,
+                        });
+                        fileInputRef.current?.click();
+                      }}
+                      onClear={() =>
+                        updateVariantUrls(activeVariant.id, (urls) => {
+                          const next = [...urls];
+                          next[slot] = "";
+                          return next;
+                        })
+                      }
+                    />
+                  );
+                })}
+              </div>
+            </SortableContext>
+          </DndContext>
         </div>
       ) : (
         <div className="rounded-xl border border-dashed border-[#e3e3e3] bg-white px-4 py-10 text-center">

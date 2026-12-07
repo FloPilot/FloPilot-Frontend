@@ -122,7 +122,10 @@ export type ClientStoreColorVariant = {
   colorHex?: string;
   swatchUrl?: string;
   enabled: boolean;
-  /** [0] front, [1] back, then extra angles as needed. */
+  /**
+   * Semantic slots for Design studio: [0] front, [1] back, then extras.
+   * Storefront gallery order is controlled by mockupDisplayOrder.
+   */
   mockupUrls: string[];
   /**
    * Pristine blank sources (usually vendor photo URLs) the Design studio
@@ -130,6 +133,12 @@ export type ClientStoreColorVariant = {
    * mockup. Slot-aligned with mockupUrls.
    */
   blankMockupUrls?: string[];
+  /**
+   * Storefront gallery order as indices into mockupUrls (filled slots only).
+   * Example: [1, 0] shows the back mockup first, then front. Omitted = natural
+   * slot order (front → back → extras).
+   */
+  mockupDisplayOrder?: number[];
 };
 
 /** Quantity tier: when product total qty >= minQty, use this unit price. */
@@ -1299,6 +1308,50 @@ function uniqueUrls(urls: string[]): string[] {
   return out;
 }
 
+/**
+ * Resolve storefront gallery order for a color's mockup slots.
+ * Keeps Design-studio slot indices intact (0=front, 1=back) while letting
+ * merchants choose which angle shoppers see first.
+ */
+export function normalizeMockupDisplayOrder(
+  mockupUrls: string[] | undefined,
+  displayOrder?: number[] | null
+): number[] {
+  const urls = mockupUrls || [];
+  const filled = urls
+    .map((url, index) => ({ url: (url || "").trim(), index }))
+    .filter((entry) => Boolean(entry.url));
+  if (!filled.length) return [];
+
+  const valid = new Set(filled.map((entry) => entry.index));
+  const ordered: number[] = [];
+  const seen = new Set<number>();
+
+  for (const index of displayOrder || []) {
+    if (!Number.isInteger(index) || !valid.has(index) || seen.has(index)) {
+      continue;
+    }
+    ordered.push(index);
+    seen.add(index);
+  }
+  for (const entry of filled) {
+    if (seen.has(entry.index)) continue;
+    ordered.push(entry.index);
+    seen.add(entry.index);
+  }
+  return ordered;
+}
+
+/** Mockup URLs for a color in storefront gallery order. */
+export function getOrderedMockupUrls(
+  variant: Pick<ClientStoreColorVariant, "mockupUrls" | "mockupDisplayOrder">
+): string[] {
+  const urls = variant.mockupUrls || [];
+  return normalizeMockupDisplayOrder(urls, variant.mockupDisplayOrder)
+    .map((index) => (urls[index] || "").trim())
+    .filter(Boolean);
+}
+
 export function getMockupsForColor(
   product: Pick<
     ClientStoreProduct,
@@ -1316,7 +1369,7 @@ export function getMockupsForColor(
             variant.name.toLowerCase() === colorName.toLowerCase()
         )
       : variants.find((variant) => variant.enabled !== false);
-    const urls = (match?.mockupUrls || []).filter(Boolean);
+    const urls = match ? getOrderedMockupUrls(match) : [];
     if (urls.length > 0) return uniqueUrls([...urls, ...locationUrls]);
   }
   if (product.mockupUrl) {
@@ -1367,8 +1420,9 @@ export function getProductCardImages(
             variant.name.toLowerCase() === colorName.toLowerCase()
         )
       : variants.find((variant) => variant.enabled !== false);
-    const urls = (match?.mockupUrls || []).filter(Boolean);
+    const urls = match ? getOrderedMockupUrls(match) : [];
     if (urls.length > 0) {
+      // "front"/"back" here means primary + hover secondary in gallery order.
       front = urls[0];
       back = urls[1] && urls[1] !== urls[0] ? urls[1] : undefined;
     }
@@ -1573,21 +1627,45 @@ export function syncProductDerivedFields(
         (name) => name.toLowerCase() === requestedColor.toLowerCase()
       )
     : undefined;
-  const allMockups = enabled.flatMap((variant) =>
-    (variant.mockupUrls || []).filter(Boolean)
-  );
+  const allMockups = enabled.flatMap((variant) => getOrderedMockupUrls(variant));
 
   return {
     ...product,
     brand: requestedBrand || undefined,
-    colorVariants: enabled.map((variant) => ({
-      ...variant,
-      name: variant.name.trim(),
-      mockupUrls: (variant.mockupUrls || []).filter(Boolean).slice(0, 6),
-      blankMockupUrls: variant.blankMockupUrls
-        ? variant.blankMockupUrls.slice(0, 6)
-        : undefined,
-    })),
+    colorVariants: enabled.map((variant) => {
+      const rawUrls = variant.mockupUrls || [];
+      const kept: Array<{ oldIndex: number; url: string }> = [];
+      rawUrls.forEach((url, oldIndex) => {
+        const trimmed = (url || "").trim();
+        if (!trimmed) return;
+        kept.push({ oldIndex, url: trimmed });
+      });
+      const nextUrls = kept.map((entry) => entry.url).slice(0, 6);
+      const oldToNew = new Map(
+        kept.map((entry, newIndex) => [entry.oldIndex, newIndex])
+      );
+      const nextOrder = normalizeMockupDisplayOrder(
+        rawUrls,
+        variant.mockupDisplayOrder
+      )
+        .map((oldIndex) => oldToNew.get(oldIndex))
+        .filter((index): index is number => typeof index === "number")
+        .slice(0, 6);
+      const orderIsDefault = nextOrder.every(
+        (index, position) => index === position
+      );
+
+      return {
+        ...variant,
+        name: variant.name.trim(),
+        mockupUrls: nextUrls,
+        blankMockupUrls: variant.blankMockupUrls
+          ? variant.blankMockupUrls.slice(0, 6)
+          : undefined,
+        mockupDisplayOrder:
+          nextOrder.length > 1 && !orderIsDefault ? nextOrder : undefined,
+      };
+    }),
     colors,
     // Keep "" when cleared — undefined is stripped from the request body and
     // the backend then falls back to colors[0].
