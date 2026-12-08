@@ -7,8 +7,11 @@ import {
   ArrowLeft,
   CheckCircle2,
   CreditCard,
+  AlertTriangle,
+  CalendarClock,
   ExternalLink,
   Loader2,
+  Mail,
   MapPin,
   Package,
   Pencil,
@@ -33,6 +36,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   addClientStoreSubmissionNote,
+  convertClientStoreSubmission,
   getClientStore,
   getClientStoreSubmission,
   updateClientStoreSubmission,
@@ -40,6 +44,7 @@ import {
 } from "@/lib/api";
 import {
   clientStoreOrderLabel,
+  clientStoreRequestStatusLabel,
   isClientStoreReviewMode,
   resolveClientStoreShareUrl,
   type ClientStore,
@@ -54,6 +59,7 @@ import {
   dashboardTaskDetailClass,
 } from "@/lib/dashboard-styles";
 import { formatCurrency } from "@/lib/format";
+import { formatNeededBy, requestStatusKeyFor, requestStatusTone } from "@/components/stores/store-requests-panel";
 import { cn } from "@/lib/utils";
 
 function shortOrderLabel(
@@ -180,7 +186,10 @@ function buildTimeline(
     events.push({
       id: `synth-created-${submission.id}`,
       type: "status",
-      title: `${submission.shopper?.name || "Shopper"} placed this order on Online Store`,
+      title:
+        submission.kind === "request"
+          ? `${submission.shopper?.name || "Customer"} sent this order request`
+          : `${submission.shopper?.name || "Shopper"} placed this order on Online Store`,
       timestamp: submission.createdAt,
       author: "System",
     });
@@ -216,7 +225,10 @@ function buildTimeline(
     events.push({
       id: `synth-converted-${submission.id}`,
       type: "status",
-      title: "Batched for production",
+      title:
+        submission.kind === "request"
+          ? "Converted to sales order"
+          : "Batched for production",
       detail: submission.orderNumber || undefined,
       timestamp: submission.convertedAt,
       author: "Shop",
@@ -326,6 +338,7 @@ export function StoreOrderDetailView({
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
+  const [converting, setConverting] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState(false);
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [editName, setEditName] = useState("");
@@ -500,6 +513,26 @@ export function StoreOrderDetailView({
     }
   }
 
+  async function handleConvertRequest() {
+    if (!submission || converting) return;
+    setConverting(true);
+    setError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Not signed in");
+      const res = await convertClientStoreSubmission(token, {
+        submissionId: submission.id,
+      });
+      setSubmission(res.submission);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not create the sales order."
+      );
+    } finally {
+      setConverting(false);
+    }
+  }
+
   async function handleAddNote() {
     const content = noteDraft.trim();
     if (!content || !submission || savingNote) return;
@@ -605,10 +638,30 @@ export function StoreOrderDetailView({
     isClientStoreReviewMode(store) ||
     submission.kind === "review" ||
     (submission.decisions || []).length > 0;
+  const isRequest = submission.kind === "request";
+  const requestKey = isRequest ? requestStatusKeyFor(submission) : null;
+  const requestLabel = isRequest
+    ? clientStoreRequestStatusLabel(submission.status, {
+        converted: Boolean(submission.orderId),
+      })
+    : "";
+  const neededByLabel = formatNeededBy(submission.neededBy);
+  const showRequestPrices =
+    isRequest && store.settings?.showPrices !== false && (submission.subtotal || 0) > 0;
+  const minimumWarnings = submission.minimumWarnings || [];
+  const replyHref = submission.shopper?.email
+    ? `mailto:${encodeURIComponent(submission.shopper.email)}?subject=${encodeURIComponent(
+        `Your order request ${shortOrderLabel(submission, store)}`
+      )}&body=${encodeURIComponent(
+        `Hi ${submission.shopper?.name?.split(" ")[0] || "there"},\n\nThanks for your order request! `
+      )}`
+    : null;
+  const ordersCrumb = isRequest ? "Requests" : "Orders";
   const canEditCustomer =
     !submission.orderId && submission.status !== "cancelled";
   const canBatch =
     !isReview &&
+    submission.kind !== "request" &&
     !submission.orderId &&
     submission.status !== "cancelled";
   const canCancel =
@@ -644,7 +697,7 @@ export function StoreOrderDetailView({
           )}
         >
           <ArrowLeft className="size-3.5" />
-          Orders
+          {ordersCrumb}
         </Link>
         <span className="text-[12px] text-[#c0c0c4]">/</span>
         <span className="text-[12px] text-[#8a8a8a]">{store.name}</span>
@@ -660,25 +713,40 @@ export function StoreOrderDetailView({
             <h1 className="text-[28px] font-semibold tracking-tight text-[#303030]">
               {shortOrderLabel(submission, store)}
             </h1>
-            <span
-              className={cn(
-                "inline-flex rounded-md px-2 py-1 text-[12px] font-medium",
-                paymentTone(pay)
-              )}
-            >
-              {pay}
-            </span>
-            <span
-              className={cn(
-                "inline-flex rounded-md px-2 py-1 text-[12px] font-medium",
-                fulfillmentTone(fulfill)
-              )}
-            >
-              {fulfill}
-            </span>
+            {isRequest && requestKey ? (
+              <span
+                className={cn(
+                  "inline-flex rounded-md px-2 py-1 text-[12px] font-medium",
+                  requestStatusTone(requestKey)
+                )}
+              >
+                {requestLabel}
+              </span>
+            ) : (
+              <>
+                <span
+                  className={cn(
+                    "inline-flex rounded-md px-2 py-1 text-[12px] font-medium",
+                    paymentTone(pay)
+                  )}
+                >
+                  {pay}
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex rounded-md px-2 py-1 text-[12px] font-medium",
+                    fulfillmentTone(fulfill)
+                  )}
+                >
+                  {fulfill}
+                </span>
+              </>
+            )}
           </div>
           <p className="mt-1.5 text-[13px] text-[#8a8a8a]">
-            {formatOrderWhen(submission.createdAt)} from Online Store
+            {isRequest ? "Order request · " : ""}
+            {formatOrderWhen(submission.createdAt)}
+            {isRequest ? "" : " from Online Store"}
             {store.company || store.customerName
               ? ` · ${store.company || store.customerName}`
               : ""}
@@ -686,30 +754,52 @@ export function StoreOrderDetailView({
           <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-[13px]">
             <div>
               <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
-                Shopper
+                {isRequest ? "Requested by" : "Shopper"}
               </p>
               <p className="mt-0.5 font-medium text-[#303030]">
                 {submission.shopper?.name || "—"}
               </p>
             </div>
+            {isRequest && submission.shopper?.company ? (
+              <div>
+                <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
+                  Team / org
+                </p>
+                <p className="mt-0.5 font-medium text-[#303030]">
+                  {submission.shopper.company}
+                </p>
+              </div>
+            ) : null}
             <div>
               <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
-                Items
+                {isRequest ? "Pieces" : "Items"}
               </p>
               <p className="mt-0.5 font-medium tabular-nums text-[#303030]">
                 {itemCount}
               </p>
             </div>
-            <div>
-              <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
-                Total
-              </p>
-              <p className="mt-0.5 font-medium tabular-nums text-[#303030]">
-                {formatCurrency(
-                  submission.payment?.amount ?? submission.subtotal ?? 0
-                )}
-              </p>
-            </div>
+            {isRequest ? (
+              <div>
+                <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
+                  Needed by
+                </p>
+                <p className="mt-0.5 font-medium text-[#303030]">
+                  {neededByLabel || "Flexible"}
+                </p>
+              </div>
+            ) : null}
+            {!isRequest || showRequestPrices ? (
+              <div>
+                <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
+                  {isRequest ? "Est. value" : "Total"}
+                </p>
+                <p className="mt-0.5 font-medium tabular-nums text-[#303030]">
+                  {formatCurrency(
+                    submission.payment?.amount ?? submission.subtotal ?? 0
+                  )}
+                </p>
+              </div>
+            ) : null}
             {shipLine ? (
               <div className="min-w-0 max-w-[280px]">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-[#8a8a8a]">
@@ -721,6 +811,75 @@ export function StoreOrderDetailView({
           </div>
         </div>
 
+        {isRequest ? (
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+            {replyHref ? (
+              <a
+                href={replyHref}
+                className={cn(
+                  dashboardControlClass,
+                  "inline-flex h-9 items-center gap-1.5 px-3 text-[13px]"
+                )}
+              >
+                <Mail className="size-3.5" />
+                Reply
+              </a>
+            ) : null}
+            {submission.orderId ? (
+              <Link
+                href={`/app/orders/${submission.orderId}`}
+                className={cn(
+                  dashboardPrimaryButtonClass,
+                  "inline-flex h-9 items-center gap-1.5 px-3 text-[13px]"
+                )}
+              >
+                Open sales order
+                <ExternalLink className="size-3.5" />
+              </Link>
+            ) : submission.status === "cancelled" ? (
+              <Button
+                type="button"
+                className={cn(dashboardControlClass, "h-9")}
+                disabled={updatingStatus}
+                onClick={() => void handleStatus("new")}
+              >
+                Reopen request
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  className={cn(dashboardControlClass, "h-9 text-[#8f1f1f]")}
+                  disabled={updatingStatus || converting}
+                  onClick={() => void handleStatus("cancelled")}
+                >
+                  Decline
+                </Button>
+                {submission.status === "new" ? (
+                  <Button
+                    type="button"
+                    className={cn(dashboardControlClass, "h-9")}
+                    disabled={updatingStatus || converting}
+                    onClick={() => void handleStatus("reviewed")}
+                  >
+                    Mark in review
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  className={cn(dashboardPrimaryButtonClass, "h-9 gap-1.5")}
+                  disabled={converting || updatingStatus}
+                  onClick={() => void handleConvertRequest()}
+                >
+                  {converting ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : null}
+                  Convert to sales order
+                </Button>
+              </>
+            )}
+          </div>
+        ) : (
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           {submission.orderId ? (
             <Link
@@ -774,6 +933,7 @@ export function StoreOrderDetailView({
             </Button>
           ) : null}
         </div>
+        )}
       </div>
 
       {error ? (
@@ -785,6 +945,51 @@ export function StoreOrderDetailView({
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="space-y-5">
           <section className={cn(dashboardCardClass, "overflow-hidden")}>
+            {isRequest ? (
+              <div className="border-b border-[#ebebeb] px-5 py-4 sm:px-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex size-8 items-center justify-center rounded-full bg-[#e8f5ee] text-[#0d5c2e]">
+                      <Package className="size-4" />
+                    </span>
+                    <div>
+                      <p className="text-[15px] font-semibold text-[#303030]">
+                        Requested items
+                      </p>
+                      <p className="text-[13px] text-[#8a8a8a]">
+                        {itemCount} {itemCount === 1 ? "piece" : "pieces"}
+                        {showRequestPrices
+                          ? ` · est. ${formatCurrency(submission.subtotal || 0)}`
+                          : ""}
+                        {" · No payment collected"}
+                      </p>
+                    </div>
+                  </div>
+                  {neededByLabel ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-[#e3e3e3] bg-[#fafafa] px-2.5 py-1 text-[12px] font-medium text-[#303030]">
+                      <CalendarClock className="size-3.5 text-[#8a8a8a]" />
+                      Needed by {neededByLabel}
+                    </span>
+                  ) : null}
+                </div>
+                {minimumWarnings.length > 0 ? (
+                  <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-950">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                    <div>
+                      <p className="font-semibold">Below your minimums</p>
+                      <ul className="mt-0.5 space-y-0.5">
+                        {minimumWarnings.map((warning) => (
+                          <li key={warning.productId}>
+                            {warning.productName}: {warning.qty} requested ·
+                            minimum {warning.minOrderQty}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ebebeb] px-5 py-4 sm:px-6">
               <div className="flex items-center gap-3">
                 {fulfill === "Unfulfilled" || fulfill === "Awaiting payment" ? (
@@ -847,13 +1052,18 @@ export function StoreOrderDetailView({
                 </Link>
               ) : null}
             </div>
+            )}
 
             {!isReview ? (
               <div className="hidden grid-cols-[minmax(0,1fr)_110px_72px_110px] gap-3 border-b border-[#ebebeb] bg-[#fafafa] px-5 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-[#8a8a8a] sm:grid sm:px-6">
                 <span>Item</span>
-                <span className="text-right">Price</span>
+                <span className="text-right">
+                  {isRequest ? "Est. price" : "Price"}
+                </span>
                 <span className="text-right">Qty</span>
-                <span className="text-right">Total</span>
+                <span className="text-right">
+                  {isRequest ? "Est. total" : "Total"}
+                </span>
               </div>
             ) : null}
 
@@ -901,10 +1111,10 @@ export function StoreOrderDetailView({
                       >
                         <div className="flex min-w-0 items-start gap-4">
                           <div className="size-16 shrink-0 overflow-hidden rounded-lg border border-[#ebebeb] bg-[#fafafa]">
-                            {product?.mockupUrl ? (
+                            {item.mockupUrl || product?.mockupUrl ? (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
-                                src={product.mockupUrl}
+                                src={item.mockupUrl || product?.mockupUrl}
                                 alt=""
                                 className="size-full object-cover"
                               />
@@ -929,7 +1139,9 @@ export function StoreOrderDetailView({
                           <span className="mr-2 text-[#8a8a8a] sm:hidden">
                             Price
                           </span>
-                          {formatCurrency(item.unitPrice)}
+                          {isRequest && !showRequestPrices
+                            ? "—"
+                            : formatCurrency(item.unitPrice)}
                         </p>
                         <p className="text-[13px] tabular-nums text-[#303030] sm:pt-1 sm:text-right">
                           <span className="mr-2 text-[#8a8a8a] sm:hidden">
@@ -941,7 +1153,9 @@ export function StoreOrderDetailView({
                           <span className="mr-2 text-[13px] font-normal text-[#8a8a8a] sm:hidden">
                             Total
                           </span>
-                          {formatCurrency(item.lineTotal)}
+                          {isRequest && !showRequestPrices
+                            ? "—"
+                            : formatCurrency(item.lineTotal)}
                         </p>
                       </div>
                     );
@@ -949,7 +1163,7 @@ export function StoreOrderDetailView({
             </div>
           </section>
 
-          {!isReview ? (
+          {!isReview && !isRequest ? (
             <section className={cn(dashboardCardClass, "overflow-hidden")}>
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ebebeb] px-5 py-4 sm:px-6">
                 <div className="flex items-center gap-2.5">
@@ -1062,7 +1276,9 @@ export function StoreOrderDetailView({
                 Timeline
               </h2>
               <p className="text-[12px] text-[#8a8a8a]">
-                Staff-only activity on this storefront order
+                {isRequest
+                  ? "Staff-only activity on this order request"
+                  : "Staff-only activity on this storefront order"}
               </p>
             </div>
             <div className={cn(dashboardCardClass, "p-5 sm:p-6")}>
@@ -1152,12 +1368,18 @@ export function StoreOrderDetailView({
             </div>
             {submission.shopper?.notes ? (
               <p className="mt-3 rounded-lg bg-[#fafafa] px-3.5 py-3 text-[13px] leading-relaxed text-[#616161]">
-                <span className="font-medium text-[#303030]">Shopper: </span>
-                {submission.shopper.notes}
+                <span className="font-medium text-[#303030]">
+                  {isRequest ? "Customer: " : "Shopper: "}
+                </span>
+                <span className="whitespace-pre-line">
+                  {submission.shopper.notes}
+                </span>
               </p>
             ) : (
               <p className="mt-3 text-[13px] text-[#8a8a8a]">
-                No shopper note on this order.
+                {isRequest
+                  ? "No notes on this request."
+                  : "No shopper note on this order."}
               </p>
             )}
             {(submission.staffNotes || []).length > 0 ? (
@@ -1286,10 +1508,18 @@ export function StoreOrderDetailView({
                 <p className="text-[14px] font-medium text-[#2c6ecb]">
                   {submission.shopper?.name || "No customer"}
                 </p>
-                {submission.shopper?.email ? (
-                  <p className="text-[13px] text-[#616161]">
-                    {submission.shopper.email}
+                {submission.shopper?.company ? (
+                  <p className="text-[13px] text-[#303030]">
+                    {submission.shopper.company}
                   </p>
+                ) : null}
+                {submission.shopper?.email ? (
+                  <a
+                    href={replyHref || `mailto:${submission.shopper.email}`}
+                    className="block text-[13px] text-[#616161] hover:text-[#2c6ecb] hover:underline"
+                  >
+                    {submission.shopper.email}
+                  </a>
                 ) : null}
                 {submission.shopper?.phone ? (
                   <p className="text-[13px] text-[#616161]">
@@ -1332,7 +1562,9 @@ export function StoreOrderDetailView({
             ) : (
               <p className="mt-3 flex items-start gap-2 text-[13px] text-[#8a8a8a]">
                 <MapPin className="mt-0.5 size-3.5 shrink-0" />
-                No shipping address collected for this order.
+                {isRequest
+                  ? "No shipping address — delivery is arranged with the shop."
+                  : "No shipping address collected for this order."}
               </p>
             )}
           </section>
@@ -1355,7 +1587,8 @@ export function StoreOrderDetailView({
                 href={`/app/orders/${submission.orderId}`}
                 className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#2c6ecb] hover:underline"
               >
-                {submission.productionOrderNumber || "Open production order"}
+                {submission.productionOrderNumber ||
+                  (isRequest ? "Open sales order" : "Open production order")}
                 <ExternalLink className="size-3.5" />
               </Link>
             ) : null}

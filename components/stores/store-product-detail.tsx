@@ -44,7 +44,85 @@ type ProductDetailControls = {
    * shoppers pick a different color from its own product card.
    */
   lockColor?: boolean;
+  /** Order request stores: pick a quantity per size, no stock or payment. */
+  request?: {
+    sizeQtys: Record<string, number>;
+    onSizeQtyChange: (size: string, qty: number) => void;
+    /** Pieces of this product + color already in the request, by size. */
+    inRequest: Record<string, number>;
+  };
 };
+
+function RequestSizeCell({
+  size,
+  qty,
+  inRequest,
+  accentHex,
+  onChange,
+}: {
+  size: string;
+  qty: number;
+  inRequest: number;
+  accentHex: string;
+  onChange: (qty: number) => void;
+}) {
+  const active = qty > 0;
+  return (
+    <div
+      className={cn(
+        "rounded-lg border bg-white px-2 pt-2 pb-1.5 transition-colors",
+        active ? "border-transparent" : "border-[#e3e3e3]"
+      )}
+      style={
+        active
+          ? { boxShadow: `0 0 0 1.5px ${accentHex}`, background: `${accentHex}0d` }
+          : undefined
+      }
+    >
+      <div className="flex items-baseline justify-between gap-1 px-0.5">
+        <span className="text-[13px] font-semibold text-[#303030]">{size}</span>
+        {inRequest > 0 ? (
+          <span className="text-[10px] font-medium text-[#8a8a8a]">
+            {inRequest} added
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-1.5 flex items-center">
+        <button
+          type="button"
+          aria-label={`Fewer ${size}`}
+          disabled={qty <= 0}
+          onClick={() => onChange(Math.max(0, qty - 1))}
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-[15px] text-[#616161] transition-colors hover:bg-[#f1f1f1] disabled:opacity-30"
+        >
+          −
+        </button>
+        <input
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          aria-label={`${size} quantity`}
+          placeholder="0"
+          value={qty ? String(qty) : ""}
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => {
+            const next = event.target.value.replace(/[^\d]/g, "").slice(0, 5);
+            onChange(next ? Math.floor(Number(next)) : 0);
+          }}
+          className="h-7 w-full min-w-0 bg-transparent text-center text-[14px] font-semibold tabular-nums text-[#303030] outline-none placeholder:font-normal placeholder:text-[#c0c0c4]"
+        />
+        <button
+          type="button"
+          aria-label={`More ${size}`}
+          onClick={() => onChange(qty + 1)}
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-[15px] text-[#616161] transition-colors hover:bg-[#f1f1f1]"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function cardShadowClass(
   shadow?: StoreSectionSettings["cardShadow"]
@@ -364,6 +442,20 @@ export function StoreProductDetailInteractive({
   const colorNames = getProductColorNames(product);
   const enabledSizes = product.sizes.filter((row) => row.enabled);
   const thumbBg = settings.cardBackgroundColor || "#ffffff";
+  const request = browseOnly ? undefined : controls.request;
+  const requestPieces = request
+    ? enabledSizes.reduce(
+        (sum, row) => sum + (request.sizeQtys[row.size] || 0),
+        0
+      )
+    : 0;
+  const alreadyRequested = request
+    ? Object.values(request.inRequest).reduce((sum, qty) => sum + qty, 0)
+    : 0;
+  const priceQty = request
+    ? Math.max(1, requestPieces + alreadyRequested)
+    : controls.qty;
+  const minOrderQty = Math.max(0, Math.floor(Number(product.minOrderQty) || 0));
 
   return (
     <section
@@ -431,23 +523,35 @@ export function StoreProductDetailInteractive({
           </h1>
           <p className="mt-3 text-[1.25rem] font-semibold tabular-nums">
             {product.sellPrice != null ? (
-              (product.priceBreaks || []).length > 0 ? (
-                <>
-                  {formatCurrency(
-                    resolveClientStoreUnitPrice(product, controls.qty)
-                  )}
-                  <span className="ml-1.5 text-[12px] font-normal text-[#8a8a8a]">
-                    /ea
+              <>
+                {request ? (
+                  <span className="mr-1.5 text-[12px] font-medium uppercase tracking-wide text-[#8a8a8a]">
+                    Est.
                   </span>
-                </>
-              ) : (
-                formatCurrency(product.sellPrice)
-              )
+                ) : null}
+                {(product.priceBreaks || []).length > 0 ? (
+                  <>
+                    {formatCurrency(
+                      resolveClientStoreUnitPrice(product, priceQty)
+                    )}
+                    <span className="ml-1.5 text-[12px] font-normal text-[#8a8a8a]">
+                      /ea
+                    </span>
+                  </>
+                ) : (
+                  formatCurrency(product.sellPrice)
+                )}
+              </>
             ) : null}
           </p>
+          {request && product.sellPrice != null ? (
+            <p className="mt-1 text-[12px] text-[#8a8a8a]">
+              Final pricing is confirmed by the shop — nothing is charged now.
+            </p>
+          ) : null}
           <StoreProductPriceBreaksTable
             product={product}
-            activeQty={controls.qty}
+            activeQty={priceQty}
           />
           <StoreProductCommerceMeta product={product} density="detail" />
           {product.description ? (
@@ -462,9 +566,11 @@ export function StoreProductDetailInteractive({
           ) : null}
           {settings.body ? (
             <p className="mt-3 text-[13px] leading-relaxed opacity-70">
-              {controls.lockColor
-                ? "Choose your size, then add it to your cart."
-                : settings.body}
+              {request
+                ? "Enter how many you need in each size, then add them to your request."
+                : controls.lockColor
+                  ? "Choose your size, then add it to your cart."
+                  : settings.body}
             </p>
           ) : null}
 
@@ -529,6 +635,71 @@ export function StoreProductDetailInteractive({
             </div>
           ) : null}
 
+          {request ? (
+            <div className="mt-6">
+              <div className="flex items-baseline justify-between gap-3">
+                <Label className="text-[13px] font-medium">
+                  Sizes & quantities
+                </Label>
+                {requestPieces > 0 ? (
+                  <button
+                    type="button"
+                    className="text-[12px] text-[#8a8a8a] underline-offset-2 hover:text-[#303030] hover:underline"
+                    onClick={() => {
+                      for (const row of enabledSizes) {
+                        if (request.sizeQtys[row.size]) {
+                          request.onSizeQtyChange(row.size, 0);
+                        }
+                      }
+                    }}
+                  >
+                    Clear
+                  </button>
+                ) : null}
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {enabledSizes.map((row) => (
+                  <RequestSizeCell
+                    key={row.size}
+                    size={row.size}
+                    qty={request.sizeQtys[row.size] || 0}
+                    inRequest={request.inRequest[row.size] || 0}
+                    accentHex={accentHex}
+                    onChange={(next) => request.onSizeQtyChange(row.size, next)}
+                  />
+                ))}
+              </div>
+              {minOrderQty > 0 ? (
+                <p className="mt-2 text-[12px] text-[#8a8a8a]">
+                  Usual minimum is {minOrderQty} pieces for this item
+                  {alreadyRequested > 0
+                    ? ` · ${alreadyRequested} already in your request`
+                    : ""}
+                  . Need fewer? Request anyway and the shop will let you know.
+                </p>
+              ) : alreadyRequested > 0 ? (
+                <p className="mt-2 text-[12px] text-[#8a8a8a]">
+                  {alreadyRequested} already in your request — anything you add
+                  here is added on top.
+                </p>
+              ) : null}
+              <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+                <Button
+                  type="button"
+                  disabled={requestPieces <= 0 || controls.storeOpen === false}
+                  className="h-11 flex-1 rounded-lg text-[13px] font-semibold text-white hover:opacity-95 disabled:opacity-50"
+                  style={{ background: accentHex }}
+                  onClick={controls.onAddToCart}
+                >
+                  {requestPieces > 0
+                    ? `Add ${requestPieces} ${requestPieces === 1 ? "piece" : "pieces"} to request`
+                    : "Enter quantities to add"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {!request ? (
           <div className="mt-6">
             <Label className="text-[13px] font-medium">Size</Label>
             <div className="mt-2.5 flex flex-wrap gap-2">
@@ -570,8 +741,9 @@ export function StoreProductDetailInteractive({
               })}
             </div>
           </div>
+          ) : null}
 
-          {!browseOnly ? (
+          {!browseOnly && !request ? (
             <div className="mt-6">
               <Label className="text-[13px] font-medium">Quantity</Label>
               <div className="mt-2.5">
@@ -642,7 +814,7 @@ export function StoreProductDetailInteractive({
             </div>
           ) : null}
 
-          {!browseOnly ? (
+          {!browseOnly && !request ? (
             <div className="mt-8 flex flex-col gap-3 sm:flex-row">
               <Button
                 type="button"

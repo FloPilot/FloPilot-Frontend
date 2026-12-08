@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CLIENT_STORE_LEGACY_REVIEW_OPTION,
   CLIENT_STORE_MODE_OPTIONS,
   type ClientStoreMode,
 } from "@/lib/client-stores";
@@ -10,15 +11,26 @@ export function StoreModePicker({
   mode,
   onChange,
   disabled,
+  showLegacyReview = false,
 }: {
   mode: ClientStoreMode;
   onChange: (mode: ClientStoreMode) => void;
   disabled?: boolean;
+  /** Keep the retired Review type visible for stores that still use it. */
+  showLegacyReview?: boolean;
 }) {
+  const options = showLegacyReview
+    ? [...CLIENT_STORE_MODE_OPTIONS, CLIENT_STORE_LEGACY_REVIEW_OPTION]
+    : CLIENT_STORE_MODE_OPTIONS;
   return (
     <div>
-      <div className="grid gap-2 sm:grid-cols-3">
-        {CLIENT_STORE_MODE_OPTIONS.map((option) => {
+      <div
+        className={cn(
+          "grid gap-2",
+          options.length > 3 ? "sm:grid-cols-2" : "sm:grid-cols-3"
+        )}
+      >
+        {options.map((option) => {
           const active = mode === option.value;
           return (
             <button

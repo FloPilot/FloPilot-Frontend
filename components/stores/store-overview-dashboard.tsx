@@ -10,7 +10,9 @@ import {
   LayoutTemplate,
   ListOrdered,
   Loader2,
+  Mail,
   Package,
+  Repeat,
   ShoppingBag,
   Users,
 } from "lucide-react";
@@ -19,12 +21,22 @@ import { fetchPaymentIntegrations, getClientStoreAnalytics } from "@/lib/api";
 import {
   clientStoreModeLabel,
   clientStoreOrderLabel,
+  clientStoreRequestStatusLabel,
   clientStoreStatusLabel,
+  clientStoreSubmissionPieces,
+  isClientStoreRequestMode,
   isClientStoreReviewMode,
   isClientStoreShowMode,
   type ClientStore,
   type ClientStoreSubmission,
 } from "@/lib/client-stores";
+import {
+  buildClientStoreRequesters,
+  daysSince,
+  latestRequestAt,
+  relativeSince,
+  REQUEST_REMINDER_NUDGE_DAYS,
+} from "@/lib/client-store-requests";
 import type { ClientStoreTheme } from "@/lib/client-store-theme";
 import {
   dashboardCardClass,
@@ -81,6 +93,95 @@ function InsightCard({
   );
 }
 
+function RequestComebackBanner({
+  customerName,
+  lastRequest,
+  idleDays,
+  lastReminderAt,
+  onSendReminder,
+  onShare,
+}: {
+  customerName?: string;
+  lastRequest?: string;
+  idleDays: number | null;
+  lastReminderAt?: string;
+  onSendReminder?: () => void;
+  onShare: () => void;
+}) {
+  const who = customerName || "your customer";
+  const idle = idleDays != null && idleDays >= REQUEST_REMINDER_NUDGE_DAYS;
+  const remindedRecently =
+    lastReminderAt != null &&
+    (daysSince(lastReminderAt) ?? Infinity) < REQUEST_REMINDER_NUDGE_DAYS;
+
+  let title: string;
+  let body: string;
+  if (!lastRequest) {
+    title = `Get ${who}’s first request in`;
+    body =
+      "Email them the store link — they pick items and sizes, and the request lands here. No payment, no back-and-forth.";
+  } else if (idle) {
+    title = `It’s been ${relativeSince(lastRequest).replace(/ ago$/, "")} since ${who} last ordered`;
+    body =
+      "A quick “need anything new?” email with the same link is the easiest way to win the next job.";
+  } else {
+    title = `This link keeps working for ${who}`;
+    body =
+      "Whenever they need restocks or new gear, they can send another request from the same link. Send a reminder anytime.";
+  }
+
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-3 rounded-xl border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between",
+        idle && !remindedRecently
+          ? "border-amber-200 bg-amber-50/70"
+          : "border-[#e3e3e3] bg-white"
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <div
+          className={cn(
+            "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg",
+            idle && !remindedRecently
+              ? "bg-amber-100 text-amber-800"
+              : "bg-emerald-50 text-emerald-700"
+          )}
+        >
+          <Repeat className="size-4" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold text-[#303030]">{title}</p>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-[#616161]">
+            {body}
+            {lastReminderAt ? (
+              <span className="text-[#8a8a8a]">
+                {" "}
+                Last reminder sent {relativeSince(lastReminderAt)}.
+              </span>
+            ) : null}
+          </p>
+        </div>
+      </div>
+      <div className="flex shrink-0 gap-2">
+        <Button type="button" className={dashboardControlClass} onClick={onShare}>
+          Share link
+        </Button>
+        {onSendReminder ? (
+          <Button
+            type="button"
+            className={dashboardPrimaryButtonClass}
+            onClick={onSendReminder}
+          >
+            <Mail className="size-3.5" />
+            Send reminder
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function shortOrderLabel(
   submission: ClientStoreSubmission,
   store?: ClientStore | null
@@ -104,11 +205,14 @@ export function StoreOverviewDashboard({
   getIdToken,
   onOpenTab,
   onEditTheme,
+  onSendReminder,
 }: {
   store: ClientStore;
   theme: ClientStoreTheme;
   submissions: ClientStoreSubmission[];
   getIdToken: () => Promise<string | null>;
+  /** Order request stores: open the "need anything new?" email composer. */
+  onSendReminder?: () => void;
   onOpenTab: (
     tab:
       | "products"
@@ -123,6 +227,22 @@ export function StoreOverviewDashboard({
 }) {
   const reviewMode = isClientStoreReviewMode(store);
   const showMode = isClientStoreShowMode(store);
+  const requestMode = isClientStoreRequestMode(store);
+  const saleMode = !reviewMode && !showMode && !requestMode;
+  const lastRequest = useMemo(() => latestRequestAt(submissions), [submissions]);
+  const idleDays = daysSince(lastRequest);
+  const requesters = useMemo(
+    () => buildClientStoreRequesters(submissions),
+    [submissions]
+  );
+  const requestCount = requestMode
+    ? submissions.filter((row) => row.kind === "request").length
+    : 0;
+  const newRequests = requestMode
+    ? submissions.filter(
+        (row) => row.kind === "request" && row.status === "new" && !row.orderId
+      ).length
+    : 0;
   const products = useMemo(
     () => (store.products || []).filter((p) => p.enabled),
     [store.products]
@@ -173,7 +293,7 @@ export function StoreOverviewDashboard({
   const [pageViews, setPageViews] = useState<number | null>(null);
   const [trafficLoading, setTrafficLoading] = useState(true);
   const [stripe, setStripe] = useState<PaymentIntegration | null>(null);
-  const [stripeLoading, setStripeLoading] = useState(!reviewMode && !showMode);
+  const [stripeLoading, setStripeLoading] = useState(saleMode);
 
   const paidOrders = useMemo(
     () =>
@@ -218,7 +338,7 @@ export function StoreOverviewDashboard({
   }, [getIdToken, store.id]);
 
   useEffect(() => {
-    if (reviewMode || showMode) {
+    if (!saleMode) {
       setStripeLoading(false);
       return;
     }
@@ -243,7 +363,7 @@ export function StoreOverviewDashboard({
     return () => {
       active = false;
     };
-  }, [getIdToken, reviewMode, showMode]);
+  }, [getIdToken, saleMode]);
 
   return (
     <div className="space-y-5">
@@ -297,7 +417,34 @@ export function StoreOverviewDashboard({
           icon={Layers}
           onClick={() => onOpenTab("collections")}
         />
-        {!showMode ? (
+        {requestMode ? (
+          <>
+            <InsightCard
+              label="Order requests"
+              value={String(requestCount)}
+              hint={
+                newRequests > 0
+                  ? `${newRequests} waiting on you`
+                  : requestCount > 0
+                    ? "All caught up"
+                    : "Share the link to get the first one"
+              }
+              icon={ListOrdered}
+              onClick={() => onOpenTab("orders")}
+            />
+            <InsightCard
+              label="Last request"
+              value={lastRequest ? relativeSince(lastRequest) : "None yet"}
+              hint={
+                requesters.length > 0
+                  ? `${requesters.length} ${requesters.length === 1 ? "person has" : "people have"} ordered`
+                  : "Repeat orders show up here"
+              }
+              icon={Repeat}
+              onClick={() => onOpenTab("orders")}
+            />
+          </>
+        ) : !showMode ? (
           <InsightCard
             label={reviewMode ? "Responses" : "Store orders"}
             value={String(
@@ -326,6 +473,7 @@ export function StoreOverviewDashboard({
             onClick={() => onOpenTab("settings")}
           />
         )}
+        {requestMode ? null : (
         <InsightCard
           label={reviewMode || showMode ? "Visitors (30d)" : "Income"}
           value={
@@ -347,17 +495,35 @@ export function StoreOverviewDashboard({
             onOpenTab(reviewMode || showMode ? "analytics" : "orders")
           }
         />
+        )}
       </div>
+
+      {requestMode && store.status === "published" ? (
+        <RequestComebackBanner
+          customerName={store.company || store.customerName}
+          lastRequest={lastRequest}
+          idleDays={idleDays}
+          lastReminderAt={store.reminders?.[0]?.sentAt}
+          onSendReminder={onSendReminder}
+          onShare={() => onOpenTab("share")}
+        />
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_0.9fr]">
         <div className={cn(dashboardCardClass, "overflow-hidden")}>
           <div className="flex items-center justify-between gap-3 border-b border-[#ebebeb] px-4 py-3 sm:px-5">
             <div>
               <p className="text-[14px] font-semibold text-[#303030]">
-                {reviewMode ? "Recent responses" : "Recent store orders"}
+                {requestMode
+                  ? "Recent order requests"
+                  : reviewMode
+                    ? "Recent responses"
+                    : "Recent store orders"}
               </p>
               <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
-                From this client store only — not the customer’s sales orders.
+                {requestMode
+                  ? "Every request your customer sends from this link."
+                  : "From this client store only — not the customer’s sales orders."}
               </p>
             </div>
             {!showMode ? (
@@ -380,10 +546,16 @@ export function StoreOverviewDashboard({
           ) : recent.length === 0 ? (
             <div className="px-5 py-12 text-center">
               <p className="text-[14px] font-semibold text-[#303030]">
-                {reviewMode ? "No responses yet" : "No storefront orders yet"}
+                {requestMode
+                  ? "No order requests yet"
+                  : reviewMode
+                    ? "No responses yet"
+                    : "No storefront orders yet"}
               </p>
               <p className="mt-1 text-[13px] text-[#8a8a8a]">
-                Share the store link to start collecting activity.
+                {requestMode
+                  ? "Send the link to your customer — they pick items and sizes, you get the request."
+                  : "Share the store link to start collecting activity."}
               </p>
               <Button
                 type="button"
@@ -411,13 +583,19 @@ export function StoreOverviewDashboard({
                     <p className="mt-0.5 text-[12px] text-[#8a8a8a]">
                       {formatWhen(row.createdAt)}
                       {" · "}
-                      {row.status}
+                      {row.kind === "request"
+                        ? clientStoreRequestStatusLabel(row.status, {
+                            converted: Boolean(row.orderId),
+                          })
+                        : row.status}
                     </p>
                   </div>
                   <p className="shrink-0 text-[13px] font-semibold tabular-nums text-[#303030]">
-                    {reviewMode || row.kind === "review"
-                      ? `${row.includedCount ?? 0} incl.`
-                      : formatCurrency(row.subtotal || 0)}
+                    {row.kind === "request"
+                      ? `${clientStoreSubmissionPieces(row)} pcs`
+                      : reviewMode || row.kind === "review"
+                        ? `${row.includedCount ?? 0} incl.`
+                        : formatCurrency(row.subtotal || 0)}
                   </p>
                 </li>
               ))}
@@ -426,7 +604,7 @@ export function StoreOverviewDashboard({
         </div>
 
         <div className="space-y-4">
-          {!reviewMode && !showMode ? (
+          {saleMode ? (
             <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -557,7 +735,17 @@ export function StoreOverviewDashboard({
                   ["products", "Manage products", Package],
                   ["collections", "Manage collections", Layers],
                   ...(!showMode
-                    ? [["orders", reviewMode ? "View reviews" : "View orders", ListOrdered] as const]
+                    ? [
+                        [
+                          "orders",
+                          requestMode
+                            ? "View order requests"
+                            : reviewMode
+                              ? "View reviews"
+                              : "View orders",
+                          ListOrdered,
+                        ] as const,
+                      ]
                     : []),
                   ["themes", "Online Store themes", LayoutTemplate],
                   ["settings", "Store configuration", ShoppingBag],

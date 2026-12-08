@@ -21,6 +21,18 @@ import { StoreProductDetailInteractive, StoreProductMediaThumb } from "@/compone
 import { StoreQtyStepper } from "@/components/stores/store-qty-stepper";
 import { StoreSectionRenderer } from "@/components/stores/store-section-renderer";
 import { StoreSecureCheckout } from "@/components/stores/store-secure-checkout";
+import {
+  StoreRequestCheckout,
+  StoreRequestSuccess,
+  StoreRequestWelcome,
+  requestMinimumHints,
+  type SentRequestSummary,
+} from "@/components/stores/store-request-checkout";
+import {
+  readRememberedRequest,
+  writeRememberedRequest,
+  type RememberedRequest,
+} from "@/lib/client-store-requests";
 import { resolveStoreStripePublishableKey } from "@/components/stores/store-stripe-payment-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,6 +74,7 @@ import {
   getMockupsForColor,
   getProductColorNames,
   getStorefrontListingTitle,
+  isClientStoreRequestMode,
   isClientStoreShowMode,
   resolveClientStoreUnitPrice,
 } from "@/lib/client-stores";
@@ -164,6 +177,13 @@ export function PublicStorefrontView({
   const [shipCity, setShipCity] = useState("");
   const [shipState, setShipState] = useState("");
   const [shipPostal, setShipPostal] = useState("");
+  const [company, setCompany] = useState("");
+  const [neededBy, setNeededBy] = useState("");
+  const [sizeQtys, setSizeQtys] = useState<Record<string, number>>({});
+  const [sentRequest, setSentRequest] = useState<SentRequestSummary | null>(
+    null
+  );
+  const [remembered, setRemembered] = useState<RememberedRequest | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [paidOnline, setPaidOnline] = useState(false);
@@ -350,7 +370,22 @@ export function PublicStorefrontView({
 
   useEffect(() => {
     setMockupIndex(0);
-  }, [color]);
+    setSizeQtys({});
+  }, [color, selected]);
+
+  const isRequestMode = isClientStoreRequestMode(store);
+
+  useEffect(() => {
+    if (!isRequestMode) return;
+    const saved = readRememberedRequest(cartKey);
+    setRemembered(saved);
+    if (saved?.contact) {
+      setName((prev) => prev || saved.contact.name || "");
+      setEmail((prev) => prev || saved.contact.email || "");
+      setPhone((prev) => prev || saved.contact.phone || "");
+      setCompany((prev) => prev || saved.contact.company || "");
+    }
+  }, [isRequestMode, cartKey]);
 
   const selectedMockups = useMemo(
     () => (selected ? getMockupsForColor(selected, color || undefined) : []),
@@ -498,7 +533,99 @@ export function PublicStorefrontView({
       : 0;
   const amountDuePreview = Math.max(0, cartTotal - creditAppliedPreview);
 
+  const requestInCart = useMemo(() => {
+    const bySize: Record<string, number> = {};
+    if (!selected) return bySize;
+    for (const line of cart) {
+      if (line.productId !== selected.id) continue;
+      if ((line.color || "") !== (color || "")) continue;
+      bySize[line.size] = (bySize[line.size] || 0) + line.qty;
+    }
+    return bySize;
+  }, [cart, selected, color]);
+
+  const addSizesToRequest = () => {
+    if (!selected) return;
+    const entries = selected.sizes
+      .filter((row) => row.enabled && (sizeQtys[row.size] || 0) > 0)
+      .map((row) => ({ size: row.size, qty: sizeQtys[row.size] }));
+    if (entries.length === 0) return;
+    const productName = getStorefrontListingTitle(
+      selected,
+      selected.listColorsSeparately ? color : undefined
+    );
+    setError(null);
+    setCart((prev) => {
+      let next = [...prev];
+      for (const entry of entries) {
+        const key = `${selected.id}:${entry.size}:${color || ""}`;
+        const existing = next.find((line) => line.key === key);
+        next = existing
+          ? next.map((line) =>
+              line.key === key ? { ...line, qty: line.qty + entry.qty } : line
+            )
+          : [
+              ...next,
+              {
+                key,
+                productId: selected.id,
+                productName,
+                size: entry.size,
+                color: color || undefined,
+                qty: entry.qty,
+                unitPrice: selected.sellPrice || 0,
+                mockupUrl: activeMockup || selected.mockupUrl,
+              },
+            ];
+      }
+      return withTieredCartPrices(next, store?.products || []);
+    });
+    setSizeQtys({});
+    setCheckoutStep("cart");
+    setCheckoutOpen(true);
+  };
+
+  const startFromRemembered = () => {
+    if (!store || !remembered) return;
+    const restored: CartLine[] = [];
+    let skipped = 0;
+    for (const line of remembered.lines) {
+      const product = store.products.find((row) => row.id === line.productId);
+      const sizeOk = product?.sizes.some(
+        (row) => row.enabled && row.size === line.size
+      );
+      if (!product || !sizeOk || line.qty <= 0) {
+        skipped += 1;
+        continue;
+      }
+      restored.push({
+        key: `${line.productId}:${line.size}:${line.color || ""}`,
+        productId: line.productId,
+        productName: line.productName,
+        size: line.size,
+        color: line.color,
+        qty: line.qty,
+        unitPrice: product.sellPrice || 0,
+        mockupUrl: line.mockupUrl || product.mockupUrl,
+      });
+    }
+    setCart(withTieredCartPrices(restored, store.products));
+    setError(
+      restored.length === 0
+        ? "Those items aren’t in the store anymore — pick something new."
+        : skipped > 0
+          ? "A few items from last time aren’t available anymore, so we left them out."
+          : null
+    );
+    setCheckoutStep("cart");
+    setCheckoutOpen(true);
+  };
+
   const addToCart = () => {
+    if (isRequestMode) {
+      addSizesToRequest();
+      return;
+    }
     if (!selected || !size) return;
     const moq = Math.max(0, Math.floor(Number(selected.minOrderQty) || 0));
     const key = `${selected.id}:${size}:${color || ""}`;
@@ -750,8 +877,90 @@ export function PublicStorefrontView({
     prepareCardPayment,
   ]);
 
+  const submitRequest = async () => {
+    if (!store) return;
+    const payload = buildCheckoutPayload();
+    if (!payload) return;
+    if (!payload.name) {
+      setError("Add your name so the shop knows who this is from.");
+      return;
+    }
+    const pieces = cart.reduce((sum, line) => sum + line.qty, 0);
+    const linesSnapshot = cart.map((line) => ({ ...line }));
+    const finish = (orderNumber?: string, preview = false) => {
+      setSentRequest({
+        orderNumber,
+        name: payload.name,
+        email: payload.email,
+        pieces,
+        lines: linesSnapshot,
+        neededBy: neededBy || undefined,
+        preview,
+      });
+      setSubmitted(true);
+      setPaidOnline(false);
+      setCart([]);
+      clearClientStoreCart(cartKey);
+      setCheckoutOpen(false);
+      setCheckoutStep("cart");
+      selectProduct(null, { historyMode: "replace" });
+    };
+    if (previewMode) {
+      finish(undefined, true);
+      return;
+    }
+    if (!token) {
+      setError("Missing store link.");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await submitClientStoreOrder(token, {
+        ...payload,
+        company: company.trim() || undefined,
+        neededBy: neededBy || undefined,
+      });
+      const orderNumber = res.submission?.orderNumber;
+      const saved: RememberedRequest = {
+        orderNumber,
+        submittedAt: new Date().toISOString(),
+        pieces,
+        lines: linesSnapshot.map((line) => ({
+          productId: line.productId,
+          productName: line.productName,
+          size: line.size,
+          color: line.color,
+          qty: line.qty,
+          mockupUrl: line.mockupUrl,
+        })),
+        contact: {
+          name: payload.name,
+          email: payload.email,
+          phone: payload.phone,
+          company: company.trim() || undefined,
+        },
+      };
+      writeRememberedRequest(cartKey, saved);
+      setRemembered(saved);
+      setNotes("");
+      setNeededBy("");
+      finish(orderNumber);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not send your request"
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const submitOrder = async () => {
     if (!store) return;
+    if (isRequestMode) {
+      await submitRequest();
+      return;
+    }
     if (previewMode) {
       setError(
         "This is a preview — publish the store to take real orders from this link."
@@ -884,7 +1093,7 @@ export function PublicStorefrontView({
           (row) => row.productId === line.productId && row.key !== lineKey
         )
         .reduce((sum, row) => sum + row.qty, 0);
-      if (moq > 0 && otherQty + nextQty < moq) {
+      if (!isRequestMode && moq > 0 && otherQty + nextQty < moq) {
         return prev.filter((row) => row.productId !== line.productId);
       }
       const next = prev
@@ -893,6 +1102,64 @@ export function PublicStorefrontView({
       return withTieredCartPrices(next, store.products);
     });
   };
+
+  if (isRequestMode && checkoutStep === "checkout") {
+    return (
+      <div
+        className={cn(
+          "flex flex-col overflow-hidden",
+          previewMode ? "h-full max-h-full" : "h-dvh max-h-dvh",
+          storeThemeFontClassName
+        )}
+      >
+        <StoreRequestCheckout
+          store={store}
+          theme={theme}
+          accentHex={accentHex}
+          lines={cart}
+          showPrices={store.settings.showPrices === true}
+          estTotal={cartTotal}
+          minimumHints={requestMinimumHints(cart, store.products)}
+          name={name}
+          email={email}
+          phone={phone}
+          company={company}
+          neededBy={neededBy}
+          notes={notes}
+          shipLine1={shipLine1}
+          shipLine2={shipLine2}
+          shipCity={shipCity}
+          shipState={shipState}
+          shipPostal={shipPostal}
+          onNameChange={setName}
+          onEmailChange={setEmail}
+          onPhoneChange={setPhone}
+          onCompanyChange={setCompany}
+          onNeededByChange={setNeededBy}
+          onNotesChange={setNotes}
+          onShipLine1Change={setShipLine1}
+          onShipLine2Change={setShipLine2}
+          onShipCityChange={setShipCity}
+          onShipStateChange={setShipState}
+          onShipPostalChange={setShipPostal}
+          onQtyChange={updateCartLineQty}
+          onRemoveLine={(lineKey) =>
+            setCart((prev) => prev.filter((row) => row.key !== lineKey))
+          }
+          onBack={() => {
+            setError(null);
+            setCheckoutStep("cart");
+            setCheckoutOpen(false);
+          }}
+          onSubmit={() => void submitOrder()}
+          submitting={submitting}
+          error={error}
+          previewMode={previewMode}
+          productMediaSettings={productMediaSettings || undefined}
+        />
+      </div>
+    );
+  }
 
   if (!isShowMode && checkoutStep === "checkout") {
     return (
@@ -1049,6 +1316,48 @@ export function PublicStorefrontView({
     );
   }
 
+  if (submitted && isRequestMode && sentRequest) {
+    return (
+      <div
+        className={cn(
+          "flex flex-col overflow-hidden bg-[#fafafa]",
+          previewMode ? "h-full max-h-full" : "h-dvh max-h-dvh",
+          storeThemeFontClassName
+        )}
+      >
+        <StoreHeader
+          store={store}
+          theme={theme}
+          navigation={navigation}
+          activePageHandle={activePage?.handle || "home"}
+          activeCollectionId={null}
+          accentHex={accentHex}
+          cartCount={0}
+          onCart={() => undefined}
+          onNavItem={() => undefined}
+        />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <StoreRequestSuccess
+            store={store}
+            accentHex={accentHex}
+            sent={sentRequest}
+            shareUrl={
+              !previewMode && typeof window !== "undefined"
+                ? `${window.location.origin}${window.location.pathname}`
+                : undefined
+            }
+            onStartAnother={() => {
+              setSubmitted(false);
+              setSentRequest(null);
+              setError(null);
+            }}
+          />
+        </div>
+        <FloPilotWatermark />
+      </div>
+    );
+  }
+
   if (submitted) {
     return (
       <div className="flex h-dvh max-h-dvh flex-col overflow-hidden bg-white">
@@ -1120,8 +1429,9 @@ export function PublicStorefrontView({
       {previewMode ? (
         <div className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] font-medium text-amber-950">
           <Eye className="size-3.5 shrink-0" />
-          Preview mode — browsing the current draft. Checkout stays disabled until
-          you publish.
+          {isRequestMode
+            ? "Preview mode — try the request flow. Nothing is sent to the shop until you publish."
+            : "Preview mode — browsing the current draft. Checkout stays disabled until you publish."}
         </div>
       ) : null}
       <StoreHeader
@@ -1229,8 +1539,21 @@ export function PublicStorefrontView({
               <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-center text-[13px] text-amber-900 sm:px-6">
                 {isShowMode
                   ? "This catalog is not currently available."
-                  : "This store is not currently accepting orders."}
+                  : isRequestMode
+                    ? "This store isn’t taking order requests right now — reach out to the shop directly."
+                    : "This store is not currently accepting orders."}
               </div>
+            ) : null}
+            {isRequestMode && store.isOpen ? (
+              <StoreRequestWelcome
+                store={store}
+                accentHex={accentHex}
+                remembered={cart.length === 0 ? remembered : null}
+                cartPieces={cartCount}
+                onReorder={startFromRemembered}
+                onOpenRequest={openCart}
+                onDismissRemembered={() => setRemembered(null)}
+              />
             ) : null}
             {pageSections
               .filter((section) => section.enabled)
@@ -1295,6 +1618,17 @@ export function PublicStorefrontView({
                         brandFallback: store.company || store.customerName,
                         error,
                         lockColor: colorLockedOnPdp,
+                        request: isRequestMode
+                          ? {
+                              sizeQtys,
+                              onSizeQtyChange: (sizeKey, nextQty) =>
+                                setSizeQtys((prev) => ({
+                                  ...prev,
+                                  [sizeKey]: nextQty,
+                                })),
+                              inRequest: requestInCart,
+                            }
+                          : undefined,
                       }}
                     />
                   ) : undefined
@@ -1328,7 +1662,7 @@ export function PublicStorefrontView({
         >
           <SheetHeader className="flex flex-row items-center justify-between space-y-0 border-b border-[#ebebeb] px-5 py-4">
             <SheetTitle className="text-[16px] font-semibold text-[#303030]">
-              Cart
+              {isRequestMode ? "Your request" : "Cart"}
             </SheetTitle>
             <button
               type="button"
@@ -1344,9 +1678,22 @@ export function PublicStorefrontView({
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
                 {cart.length === 0 ? (
-                  <p className="py-16 text-center text-[13px] text-[#8a8a8a]">
-                    Your cart is empty.
-                  </p>
+                  <div className="py-16 text-center">
+                    <p className="text-[13px] text-[#8a8a8a]">
+                      {isRequestMode
+                        ? "Nothing in your request yet."
+                        : "Your cart is empty."}
+                    </p>
+                    {isRequestMode && error ? (
+                      <p className="mt-2 text-[13px] text-red-700">{error}</p>
+                    ) : null}
+                    {isRequestMode ? (
+                      <p className="mx-auto mt-1 max-w-xs text-[12px] text-[#a0a0a0]">
+                        Open any item, enter quantities for each size, and add
+                        it here.
+                      </p>
+                    ) : null}
+                  </div>
                 ) : (
                   cart.map((line) => (
                     <div
@@ -1365,9 +1712,17 @@ export function PublicStorefrontView({
                           {line.color ? `${line.color} / ` : ""}
                           {line.size}
                         </p>
-                        <p className="mt-1 text-[13px] font-semibold tabular-nums">
-                          {formatCurrency(line.unitPrice * line.qty)}
-                        </p>
+                        {!isRequestMode ||
+                        (store.settings.showPrices && line.unitPrice > 0) ? (
+                          <p className="mt-1 text-[13px] font-semibold tabular-nums">
+                            {isRequestMode ? (
+                              <span className="mr-1 text-[11px] font-normal text-[#8a8a8a]">
+                                est.
+                              </span>
+                            ) : null}
+                            {formatCurrency(line.unitPrice * line.qty)}
+                          </p>
+                        ) : null}
                         <div className="mt-2">
                           <StoreQtyStepper
                             size="sm"
@@ -1390,6 +1745,7 @@ export function PublicStorefrontView({
                                   )
                                   .reduce((sum, row) => sum + row.qty, 0);
                                 if (
+                                  !isRequestMode &&
                                   moq > 0 &&
                                   otherQty + nextQty < moq
                                 ) {
@@ -1435,7 +1791,52 @@ export function PublicStorefrontView({
                   {error ? (
                     <p className="mb-3 text-[13px] text-red-700">{error}</p>
                   ) : null}
-                  {cartSetupFees.length > 0 ? (
+                  {isRequestMode ? (
+                    <>
+                      {requestMinimumHints(cart, store.products).map((hint) => (
+                        <p
+                          key={hint.productId}
+                          className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-950"
+                        >
+                          {hint.productName}: usual minimum is{" "}
+                          {hint.minOrderQty} (you have {hint.qty}). You can
+                          still request it.
+                        </p>
+                      ))}
+                      <div className="mb-1 flex items-center justify-between text-[14px] font-semibold">
+                        <span>Total pieces</span>
+                        <span className="tabular-nums">{cartCount}</span>
+                      </div>
+                      {store.settings.showPrices && cartTotal > 0 ? (
+                        <div className="mb-3 flex items-center justify-between text-[12px] text-[#616161]">
+                          <span>Estimated total</span>
+                          <span className="tabular-nums text-[#303030]">
+                            {formatCurrency(cartTotal)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="mb-3" />
+                      )}
+                      <Button
+                        type="button"
+                        disabled={!store.isOpen}
+                        onClick={() => {
+                          setError(null);
+                          setCheckoutOpen(false);
+                          setCheckoutStep("checkout");
+                        }}
+                        className="h-11 w-full rounded-lg text-[13px] font-semibold text-white transition-opacity hover:opacity-95"
+                        style={{ background: accentHex }}
+                      >
+                        Review & send request
+                      </Button>
+                      <p className="mt-2 text-center text-[11px] text-[#8a8a8a]">
+                        No payment — the shop confirms pricing and timing
+                        with you first.
+                      </p>
+                    </>
+                  ) : null}
+                  {!isRequestMode && cartSetupFees.length > 0 ? (
                     <div className="mb-3 space-y-1.5 text-[12px] text-[#616161]">
                       <div className="flex items-center justify-between">
                         <span>Merchandise</span>
@@ -1458,6 +1859,8 @@ export function PublicStorefrontView({
                       ))}
                     </div>
                   ) : null}
+                  {!isRequestMode ? (
+                  <>
                   <div className="mb-3 flex items-center justify-between text-[14px] font-semibold">
                     <span>Subtotal</span>
                     <span className="tabular-nums">
@@ -1499,6 +1902,8 @@ export function PublicStorefrontView({
                       ? "Next: secure checkout — contact, shipping, then card."
                       : "Next: secure checkout — contact details, then submit."}
                   </p>
+                  </>
+                  ) : null}
                 </div>
               ) : null}
             </div>

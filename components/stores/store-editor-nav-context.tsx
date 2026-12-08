@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   isClientStoreReviewMode,
+  isClientStoreSaleMode,
   isClientStoreShowMode,
   type ClientStore,
   type ClientStoreMode,
@@ -151,7 +152,11 @@ export function buildStoreEditorNavTabs(
   if (!isClientStoreShowMode({ mode })) {
     tabs.push({
       id: "orders",
-      label: isClientStoreReviewMode({ mode }) ? "Reviews" : "Orders",
+      label: isClientStoreReviewMode({ mode })
+        ? "Reviews"
+        : mode === "request"
+          ? "Requests"
+          : "Orders",
       icon: ListOrdered,
       ...(submissionsCount !== null ? { count: submissionsCount } : {}),
     });
@@ -190,7 +195,7 @@ export function buildStoreEditorNavTabs(
     { id: "share", label: "Share", icon: Link2 }
   );
 
-  if (!isClientStoreReviewMode({ mode }) && !isClientStoreShowMode({ mode })) {
+  if (isClientStoreSaleMode({ mode })) {
     tabs.push({ id: "employees", label: "Employees", icon: Users });
   }
 

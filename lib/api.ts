@@ -3041,6 +3041,10 @@ export async function submitClientStoreOrder(
     email?: string;
     phone?: string;
     notes?: string;
+    /** Order request stores: team / organization. */
+    company?: string;
+    /** Order request stores: in-hands date (YYYY-MM-DD). */
+    neededBy?: string;
     password?: string;
     employeeCode?: string;
     shippingAddress?: {
@@ -3220,6 +3224,35 @@ export async function emailClientStoreEmployees(
       message?: string | null;
     }[];
   }>("emailClientStoreEmployees", {
+    method: "POST",
+    token,
+    body: { storeId, ...body },
+  });
+}
+
+export async function emailClientStoreRequestReminder(
+  token: string,
+  storeId: string,
+  body: {
+    recipients: { email: string; name?: string }[];
+    subject?: string;
+    message: string;
+  }
+) {
+  return callApi<{
+    sent: number;
+    failed: number;
+    devMode?: boolean;
+    storeUrl?: string;
+    results: {
+      email: string;
+      sent: boolean;
+      dev?: boolean;
+      error?: string | null;
+    }[];
+    reminder: import("@/lib/client-stores").ClientStoreReminder | null;
+    reminders: import("@/lib/client-stores").ClientStoreReminder[];
+  }>("emailClientStoreRequestReminder", {
     method: "POST",
     token,
     body: { storeId, ...body },

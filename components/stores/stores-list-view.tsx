@@ -35,6 +35,7 @@ import { fetchPaymentIntegrations, listClientStores } from "@/lib/api";
 import {
   clientStoreModeLabel,
   clientStoreStatusLabel,
+  isClientStoreSaleMode,
   resolveClientStoreShareUrl,
   type ClientStore,
   type ClientStoreStatus,
@@ -45,7 +46,13 @@ function storeCheckoutLabel(
   store: ClientStore,
   stripeReady: boolean
 ): { label: string; tone: string } {
-  if (store.mode === "review" || store.mode === "show") {
+  if (store.mode === "request") {
+    return {
+      label: "No payment",
+      tone: "bg-[#f4f4f5] text-[#616161] border-[#e3e3e3]",
+    };
+  }
+  if (!isClientStoreSaleMode(store)) {
     return {
       label: "N/A",
       tone: "bg-[#f4f4f5] text-[#8a8a8a] border-[#e3e3e3]",
@@ -98,6 +105,9 @@ function statusTone(status: ClientStoreStatus) {
 }
 
 function modeTone(mode?: ClientStore["mode"]) {
+  if (mode === "request") {
+    return "bg-[#ecfdf3] text-[#0d5c2e] border-[#b7e0c6]";
+  }
   if (mode === "review") {
     return "bg-[#f3f0ff] text-[#5b4b8a] border-[#ddd6fe]";
   }
@@ -159,9 +169,7 @@ export function StoresListView() {
   }, [createOpen, pendingStoreId, router]);
 
   const counts = useMemo(() => {
-    const saleStores = stores.filter(
-      (s) => s.mode !== "review" && s.mode !== "show"
-    );
+    const saleStores = stores.filter((s) => isClientStoreSaleMode(s));
     return {
       total: stores.length,
       live: stores.filter((s) => s.status === "published").length,

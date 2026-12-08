@@ -2,6 +2,7 @@
 
 import {
   Bell,
+  ClipboardList,
   CreditCard,
   ImageIcon,
   ListChecks,
@@ -32,6 +33,8 @@ function NotificationIcon({ type }: { type: StaffNotificationType }) {
       return <Ticket className={className} strokeWidth={1.75} />;
     case "task_assigned":
       return <ListChecks className={className} strokeWidth={1.75} />;
+    case "store_request":
+      return <ClipboardList className={className} strokeWidth={1.75} />;
     default:
       return <Bell className={className} strokeWidth={1.75} />;
   }

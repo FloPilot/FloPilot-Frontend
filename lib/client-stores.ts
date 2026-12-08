@@ -1,7 +1,10 @@
 export type ClientStoreStatus = "draft" | "published" | "closed";
 
-/** order = sale. review = company preview. show = browse-only promo site. */
-export type ClientStoreMode = "order" | "review" | "show";
+/**
+ * order = sale. request = reusable order-request link (no payment).
+ * show = browse-only promo site. review = legacy company preview (existing stores only).
+ */
+export type ClientStoreMode = "order" | "request" | "review" | "show";
 
 export type ClientStoreSellPriceMode = "markup" | "fixed";
 
@@ -237,7 +240,7 @@ export type ClientStoreSettings = {
   shippingMode?: ClientStoreShippingMode;
   collectShippingAddress: boolean;
   orderInstructions?: string;
-  /** Prompt shown on review storefronts. */
+  /** Intro prompt shown on review and order request storefronts. */
   reviewPrompt?: string;
   /** Review stores hide prices unless this is true. */
   showPrices?: boolean;
@@ -363,6 +366,18 @@ export type ClientStore = {
   sharePath?: string;
   /** Aggregated thumbs for review stores. */
   voteSummary?: ClientStoreVoteSummaryRow[];
+  /** Recent "time for a new order?" emails (order request stores). */
+  reminders?: ClientStoreReminder[];
+};
+
+export type ClientStoreReminder = {
+  id: string;
+  sentAt: string;
+  sentBy?: string;
+  subject?: string;
+  recipientCount: number;
+  sentCount: number;
+  recipients?: string[];
 };
 
 export type ClientStoreSubmissionStatus =
@@ -387,6 +402,8 @@ export type ClientStoreSubmissionItem = {
   qty: number;
   unitPrice: number;
   lineTotal: number;
+  /** Color-specific storefront image captured at submit time. */
+  mockupUrl?: string;
 };
 
 export type ClientStoreReviewDecisionRow = {
@@ -423,12 +440,14 @@ export type ClientStoreSubmission = {
   shareId: string;
   customerId: string;
   storeName: string;
-  kind?: "order" | "review";
+  kind?: "order" | "request" | "review";
   status: ClientStoreSubmissionStatus;
   shopper: {
     name: string;
     email?: string;
     phone?: string;
+    /** Team / organization (order requests). */
+    company?: string;
     notes?: string;
     shippingAddress?: {
       line1?: string;
@@ -443,6 +462,15 @@ export type ClientStoreSubmission = {
   includedCount?: number;
   excludedCount?: number;
   subtotal: number;
+  /** Order requests: optional in-hands date (YYYY-MM-DD). */
+  neededBy?: string;
+  /** Order requests: products submitted under their minimum (soft warning). */
+  minimumWarnings?: {
+    productId: string;
+    productName: string;
+    minOrderQty: number;
+    qty: number;
+  }[];
   payment?: {
     status?:
       | "pending"
@@ -917,10 +945,10 @@ export const CLIENT_STORE_MODE_OPTIONS: {
     body: "Shoppers pick sizes and buy. Prices stay on, and checkout takes a card when Stripe is connected.",
   },
   {
-    value: "review",
-    label: "Review",
-    title: "Review store",
-    body: "A preview for a company. They browse the products you attach and mark include or pass.",
+    value: "request",
+    label: "Order request",
+    title: "Order request store",
+    body: "A link your customer keeps. They pick items, colors, and sizes and send a request anytime — no payment. You confirm and turn it into an order.",
   },
   {
     value: "show",
@@ -930,7 +958,19 @@ export const CLIENT_STORE_MODE_OPTIONS: {
   },
 ];
 
+export const DEFAULT_REQUEST_PROMPT =
+  "Pick the items you need, choose colors and sizes, and send us your request. No payment needed — we’ll confirm pricing and timing and get the ball rolling.";
+
+/** Legacy type — kept so existing review stores still render and can switch away. */
+export const CLIENT_STORE_LEGACY_REVIEW_OPTION = {
+  value: "review" as ClientStoreMode,
+  label: "Review",
+  title: "Review store (legacy)",
+  body: "Company preview with include / pass. No longer offered for new stores — switch to Order request to collect real requests.",
+};
+
 export function clientStoreModeOption(mode?: ClientStoreMode) {
+  if (mode === "review") return CLIENT_STORE_LEGACY_REVIEW_OPTION;
   return (
     CLIENT_STORE_MODE_OPTIONS.find((option) => option.value === mode) ||
     CLIENT_STORE_MODE_OPTIONS[0]!
@@ -945,6 +985,46 @@ export function isClientStoreReviewMode(store?: {
   mode?: ClientStoreMode;
 } | null): boolean {
   return store?.mode === "review";
+}
+
+export function isClientStoreRequestMode(store?: {
+  mode?: ClientStoreMode;
+} | null): boolean {
+  return store?.mode === "request";
+}
+
+/** Sale stores take card payment at checkout; every other type is payment-free. */
+export function isClientStoreSaleMode(store?: {
+  mode?: ClientStoreMode;
+} | null): boolean {
+  const mode = store?.mode;
+  return !mode || mode === "order";
+}
+
+export function isClientStoreRequestSubmission(
+  submission?: Pick<ClientStoreSubmission, "kind"> | null
+): boolean {
+  return submission?.kind === "request";
+}
+
+/** Order request status copy (reuses the shared submission status values). */
+export function clientStoreRequestStatusLabel(
+  status: ClientStoreSubmissionStatus,
+  options: { converted?: boolean } = {}
+): string {
+  if (options.converted || status === "converted") return "Order created";
+  if (status === "reviewed") return "In review";
+  if (status === "cancelled") return "Declined";
+  return "New";
+}
+
+export function clientStoreSubmissionPieces(
+  submission: Pick<ClientStoreSubmission, "items">
+): number {
+  return (submission.items || []).reduce(
+    (sum, item) => sum + (Number(item.qty) || 0),
+    0
+  );
 }
 
 export function isClientStoreShowMode(store?: {
@@ -974,7 +1054,10 @@ export function clientStoreToPublicPreview(
   store: ClientStore,
   options: { paymentsEnabled?: boolean } = {}
 ): PublicClientStore {
-  const mode = store.mode === "review" || store.mode === "show" ? store.mode : "order";
+  const mode =
+    store.mode === "review" || store.mode === "show" || store.mode === "request"
+      ? store.mode
+      : "order";
   const showPrices =
     mode === "order" ? true : store.settings?.showPrices === true;
   const paymentsEnabled = options.paymentsEnabled === true;

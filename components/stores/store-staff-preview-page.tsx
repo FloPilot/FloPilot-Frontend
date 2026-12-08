@@ -11,6 +11,7 @@ import { fetchPaymentIntegrations, getClientStore } from "@/lib/api";
 import {
   clientStoreStatusLabel,
   clientStoreToPublicPreview,
+  isClientStoreSaleMode,
   isClientStoreShowMode,
   resolveClientStoreShareUrl,
   type ClientStore,
@@ -75,7 +76,8 @@ export function StoreStaffPreviewPage({ storeId }: { storeId: string }) {
   const previewStore = useMemo(() => {
     if (!store) return null;
     return clientStoreToPublicPreview(store, {
-      paymentsEnabled: canUseLiveCheckout && stripeReady,
+      paymentsEnabled:
+        canUseLiveCheckout && stripeReady && isClientStoreSaleMode(store),
     });
   }, [store, canUseLiveCheckout, stripeReady]);
 

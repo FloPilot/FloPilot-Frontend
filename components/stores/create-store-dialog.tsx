@@ -20,7 +20,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { createClientStore, fetchPaymentIntegrations } from "@/lib/api";
-import type { ClientStore, ClientStoreMode } from "@/lib/client-stores";
+import {
+  DEFAULT_REQUEST_PROMPT,
+  type ClientStore,
+  type ClientStoreMode,
+} from "@/lib/client-stores";
 import {
   applyClientStoreThemePreset,
   CLIENT_STORE_THEME_PRESETS,
@@ -243,12 +247,10 @@ export function CreateStoreDialog({
         description: description.trim(),
       });
       const modeSettings =
-        mode === "review"
+        mode === "request"
           ? {
-              reviewPhase: "voting" as const,
-              reviewPrompt:
-                "Browse each style and give a thumbs up or down on the colors your team likes.",
-              showPrices: false,
+              reviewPrompt: DEFAULT_REQUEST_PROMPT,
+              showPrices: true,
             }
           : mode === "show"
             ? { showPrices: true }
@@ -479,10 +481,10 @@ export function CreateStoreDialog({
 }
 
 function storeDefaultsForMode(nextMode: ClientStoreMode, company: string) {
-  if (nextMode === "review") {
+  if (nextMode === "request") {
     return {
-      name: `${company} review`,
-      headline: `Review ${company} apparel options`,
+      name: `${company} apparel`,
+      headline: `Request ${company} apparel anytime`,
     };
   }
   if (nextMode === "show") {
