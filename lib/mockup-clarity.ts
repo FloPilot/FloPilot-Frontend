@@ -67,16 +67,49 @@ async function loadImageForEnhance(src: string): Promise<{
   }
 }
 
+function canvasLooksTransparent(canvas: HTMLCanvasElement): boolean {
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return false;
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const step = Math.max(4, Math.floor(data.length / 5000) * 4);
+    for (let i = 3; i < data.length; i += step) {
+      if (data[i] < 250) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function encodeWithinBudget(
   canvas: HTMLCanvasElement,
   maxBytes: number
 ): string {
-  const tryFormats: Array<{ type: string; startQ: number; floorQ: number }> = [
-    { type: "image/webp", startQ: 0.96, floorQ: 0.62 },
-    { type: "image/jpeg", startQ: 0.95, floorQ: 0.58 },
-  ];
+  // JPEG flattens transparent pixels to black — keep alpha for logo-like art.
+  const preserveAlpha = canvasLooksTransparent(canvas);
+  const tryFormats: Array<{ type: string; startQ: number; floorQ: number }> =
+    preserveAlpha
+      ? [
+          { type: "image/png", startQ: 1, floorQ: 1 },
+          { type: "image/webp", startQ: 0.96, floorQ: 0.62 },
+        ]
+      : [
+          { type: "image/webp", startQ: 0.96, floorQ: 0.62 },
+          { type: "image/jpeg", startQ: 0.95, floorQ: 0.58 },
+        ];
 
   for (const format of tryFormats) {
+    if (format.type === "image/png") {
+      const next = canvas.toDataURL("image/png");
+      if (
+        next.startsWith("data:image/png") &&
+        dataUrlByteSize(next) <= maxBytes
+      ) {
+        return next;
+      }
+      continue;
+    }
     for (let q = format.startQ; q >= format.floorQ; q -= 0.04) {
       const next = canvas.toDataURL(format.type, q);
       if (
@@ -91,7 +124,11 @@ function encodeWithinBudget(
   // Last resort: shrink the canvas until something fits.
   const shrink = document.createElement("canvas");
   const ctx = shrink.getContext("2d");
-  if (!ctx) return canvas.toDataURL("image/jpeg", 0.6);
+  if (!ctx) {
+    return preserveAlpha
+      ? canvas.toDataURL("image/png")
+      : canvas.toDataURL("image/jpeg", 0.6);
+  }
   let edge = Math.max(canvas.width, canvas.height);
   while (edge >= 640) {
     const scale = edge / Math.max(canvas.width, canvas.height);
@@ -101,13 +138,29 @@ function encodeWithinBudget(
     ctx.imageSmoothingQuality = "high";
     ctx.clearRect(0, 0, shrink.width, shrink.height);
     ctx.drawImage(canvas, 0, 0, shrink.width, shrink.height);
-    for (let q = 0.9; q >= 0.55; q -= 0.06) {
-      const next = shrink.toDataURL("image/jpeg", q);
-      if (dataUrlByteSize(next) <= maxBytes) return next;
+    if (preserveAlpha) {
+      const png = shrink.toDataURL("image/png");
+      if (dataUrlByteSize(png) <= maxBytes) return png;
+      for (let q = 0.9; q >= 0.55; q -= 0.06) {
+        const next = shrink.toDataURL("image/webp", q);
+        if (
+          next.startsWith("data:image/webp") &&
+          dataUrlByteSize(next) <= maxBytes
+        ) {
+          return next;
+        }
+      }
+    } else {
+      for (let q = 0.9; q >= 0.55; q -= 0.06) {
+        const next = shrink.toDataURL("image/jpeg", q);
+        if (dataUrlByteSize(next) <= maxBytes) return next;
+      }
     }
     edge = Math.floor(edge * 0.82);
   }
-  return shrink.toDataURL("image/jpeg", 0.55);
+  return preserveAlpha
+    ? shrink.toDataURL("image/png")
+    : shrink.toDataURL("image/jpeg", 0.55);
 }
 
 /** Separable box blur into a new buffer (RGBA). */
