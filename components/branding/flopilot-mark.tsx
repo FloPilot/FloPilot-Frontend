@@ -39,3 +39,61 @@ export function FloPilotMarkBadge({
     </span>
   );
 }
+
+/**
+ * Vector FloPilot mark (3 blue bars) for loaders — bars pulse in sequence.
+ */
+export function FloPilotMarkPulse({
+  className,
+  size = 56,
+}: {
+  className?: string;
+  size?: number;
+}) {
+  return (
+    <span
+      className={cn(
+        "loader-mark-shell relative inline-flex items-center justify-center",
+        className
+      )}
+      style={{ width: size, height: size }}
+      aria-hidden
+    >
+      <svg
+        viewBox="0 0 48 48"
+        width={size}
+        height={size}
+        className="relative"
+        fill="none"
+      >
+        <rect
+          className="loader-mark-bar loader-mark-bar-1"
+          x="10"
+          y="12"
+          width="28"
+          height="6.5"
+          rx="3.25"
+          fill="var(--brand-primary)"
+        />
+        <rect
+          className="loader-mark-bar loader-mark-bar-2"
+          x="10"
+          y="20.75"
+          width="20"
+          height="6.5"
+          rx="3.25"
+          fill="var(--brand-primary)"
+        />
+        <rect
+          className="loader-mark-bar loader-mark-bar-3"
+          x="10"
+          y="29.5"
+          width="13.5"
+          height="6.5"
+          rx="3.25"
+          fill="var(--brand-primary)"
+        />
+      </svg>
+    </span>
+  );
+}

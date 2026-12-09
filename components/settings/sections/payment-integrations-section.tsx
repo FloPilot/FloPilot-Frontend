@@ -337,10 +337,10 @@ export function PaymentIntegrationsSection() {
               <span className="font-semibold text-[#303030]">
                 {platformFeePercent}%
               </span>{" "}
-              of each paid client-store order as an application fee (similar to
-              Order My Gear). Shoppers pay your listed prices — the fee comes
-              out of your payout, along with Stripe’s card processing fee. Invoice
-              payments from the portal do not include this store fee.
+              of each paid client-store order as an application fee. Shoppers
+              pay your listed prices — the fee comes out of your payout, along
+              with Stripe’s card processing fee. Invoice payments from the
+              portal do not include this store fee.
             </p>
           </div>
         ) : null}

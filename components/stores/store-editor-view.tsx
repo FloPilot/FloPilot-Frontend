@@ -15,6 +15,7 @@ import {
   Package,
   Plus,
   CreditCard,
+  Repeat,
   Tags,
   Trash2,
   Upload,
@@ -54,6 +55,8 @@ import { StoreBatchProductionDialog } from "@/components/stores/store-batch-prod
 import { StoreEmployeesPanel } from "@/components/stores/store-employees-panel";
 import { StoreOnlineSettingsPanel } from "@/components/stores/store-online-settings-panel";
 import { StoreOrdersPanel } from "@/components/stores/store-orders-panel";
+import { StoreRequestReminderDialog } from "@/components/stores/store-request-reminder-dialog";
+import { StoreRequestsPanel } from "@/components/stores/store-requests-panel";
 import { StoreOverviewDashboard } from "@/components/stores/store-overview-dashboard";
 import { StoreModePicker } from "@/components/stores/store-mode-picker";
 import { StorePagesPanel } from "@/components/stores/store-pages-panel";
@@ -68,6 +71,7 @@ import {
   deleteClientStore,
   fetchPaymentIntegrations,
   getClientStore,
+  convertClientStoreSubmission,
   listClientStoreSubmissions,
   updateClientStore,
   updateClientStoreSubmission,
@@ -89,8 +93,11 @@ import {
   getEnabledColorVariants,
   getPrimaryMockupUrl,
   insertDuplicatedClientStoreProduct,
+  isClientStoreRequestMode,
   isClientStoreReviewMode,
+  isClientStoreSaleMode,
   isClientStoreShowMode,
+  DEFAULT_REQUEST_PROMPT,
   deriveClientStoreOrderNumberPrefix,
   normalizeClientStoreOrderNumberPrefix,
   normalizeClientStorePublicUrlSegments,
@@ -305,6 +312,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       : "";
   const [store, setStore] = useState<ClientStore | null>(null);
   const [submissions, setSubmissions] = useState<ClientStoreSubmission[]>([]);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const [tab, setTab] = useState<EditorTab>("overview");
   const themeEditorOpen = false;
   const initialTabApplied = useRef(false);
@@ -348,6 +356,8 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
     ClientStorePublicUrlSegment[]
   >(["shop", "store"]);
   const [mode, setMode] = useState<ClientStoreMode>("order");
+  const isSaleMode = isClientStoreSaleMode({ mode });
+  const isRequestMode = isClientStoreRequestMode({ mode });
   const [headline, setHeadline] = useState("");
   const [description, setDescription] = useState("");
   const [shareTitle, setShareTitle] = useState("");
@@ -1091,7 +1101,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         replaceEditorUrl("products");
         return;
       }
-      if (mode !== "review" && mode !== "show") {
+      if (isSaleMode) {
         const readyProducts = enabled.filter((product) => product.sellPrice > 0);
         if (readyProducts.length === 0) {
           setError(
@@ -1125,8 +1135,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       // Backend Stripe gate — surface the same connect prompt for sale stores.
       if (
         status === "published" &&
-        mode !== "review" &&
-        mode !== "show" &&
+        isSaleMode &&
         /stripe/i.test(message)
       ) {
         setStripePublishPromptOpen(true);
@@ -1589,6 +1598,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           theme={theme}
           submissions={submissions}
           getIdToken={getIdToken}
+          onSendReminder={() => setReminderOpen(true)}
           onEditTheme={() => openThemeEditor()}
           onOpenTab={(next) => {
             if (next === "themes") {
@@ -1619,9 +1629,16 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 <StoreModePicker
                   mode={mode}
                   disabled={saving}
+                  showLegacyReview={store.mode === "review"}
                   onChange={(next) => {
                     setMode(next);
                     if (next === "show") setShowPrices(true);
+                    if (next === "request" && mode !== "request") {
+                      setShowPrices(true);
+                      setReviewPrompt((current) =>
+                        current.trim() ? current : DEFAULT_REQUEST_PROMPT
+                      );
+                    }
                   }}
                 />
               </div>
@@ -1662,6 +1679,21 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                     </Link>
                   ) : null}
                 </div>
+              </div>
+            ) : null}
+
+            {isRequestMode ? (
+              <div className="rounded-xl border border-[#cdeccd] bg-[#f1faf1] px-3.5 py-3">
+                <p className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#303030]">
+                  <Repeat className="size-3.5" />
+                  Reusable request link
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-[#616161]">
+                  No Stripe needed. Your customer can submit as many requests
+                  as they want from the same link — today or six months from
+                  now. Each one lands in Requests for you to confirm and turn
+                  into an order. Leave “Closes” empty to keep it open.
+                </p>
               </div>
             ) : null}
 
@@ -1841,7 +1873,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                   ? "Review instructions"
                   : isClientStoreShowMode({ mode })
                     ? "Promo note"
-                    : "Order instructions"}
+                    : isRequestMode
+                      ? "Request instructions"
+                      : "Order instructions"}
               </Label>
               <Textarea
                 value={orderInstructions}
@@ -1851,14 +1885,18 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                     ? "Shown near submit — deadlines, who to include, etc."
                     : isClientStoreShowMode({ mode })
                       ? "Optional note for the promo site — lead times, contact, etc."
-                      : "Shown at checkout — pickup notes, deadlines, etc."
+                      : isRequestMode
+                        ? "Shown on the submit page — typical turnaround, minimums, names & numbers, etc."
+                        : "Shown at checkout — pickup notes, deadlines, etc."
                 }
                 className="mt-1.5 min-h-[80px] border-[#e3e3e3] text-[13px]"
               />
             </div>
             {!isClientStoreShowMode({ mode }) ? (
               <div>
-                <Label className="text-[13px]">Order number prefix</Label>
+                <Label className="text-[13px]">
+                  {isRequestMode ? "Request number prefix" : "Order number prefix"}
+                </Label>
                 <Input
                   value={orderNumberPrefix}
                   onChange={(e) =>
@@ -1871,7 +1909,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                   className="mt-1.5 h-9 border-[#e3e3e3] font-mono text-[13px] uppercase tracking-wide"
                 />
                 <p className="mt-1.5 text-[12px] leading-relaxed text-[#8a8a8a]">
-                  New store orders use{" "}
+                  {isRequestMode ? "New requests use" : "New store orders use"}{" "}
                   <span className="font-medium text-[#303030]">
                     {resolveClientStoreOrderNumberPrefix({
                       name,
@@ -1910,6 +1948,40 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                   </span>
                 </span>
               </label>
+            ) : null}
+            {isRequestMode ? (
+              <>
+                <div>
+                  <Label className="text-[13px]">Welcome message</Label>
+                  <Textarea
+                    value={reviewPrompt}
+                    onChange={(e) => setReviewPrompt(e.target.value)}
+                    placeholder={DEFAULT_REQUEST_PROMPT}
+                    className="mt-1.5 min-h-[72px] border-[#e3e3e3] text-[13px]"
+                  />
+                  <p className="mt-1 text-[11px] text-[#8a8a8a]">
+                    Shown in the banner at the top of the store so customers
+                    know how requests work.
+                  </p>
+                </div>
+                <label className="flex items-start gap-2.5 rounded-lg border border-[#ebebeb] bg-[#fafafa] px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    checked={showPrices}
+                    onChange={(e) => setShowPrices(e.target.checked)}
+                    className="mt-0.5 size-4 rounded border-[#c9cccf]"
+                  />
+                  <span>
+                    <span className="block text-[13px] font-medium text-[#303030]">
+                      Show estimated prices
+                    </span>
+                    <span className="mt-0.5 block text-[12px] leading-relaxed text-[#8a8a8a]">
+                      Customers see per-piece pricing and an estimated total.
+                      Turn off if you’d rather quote each request yourself.
+                    </span>
+                  </span>
+                </label>
+              </>
             ) : null}
             {isClientStoreReviewMode({ mode }) ? (
               <>
@@ -2067,8 +2139,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                   {clientStoreStatusLabel(store.status)}
                 </span>
               </p>
-              {mode !== "review" &&
-              mode !== "show" &&
+              {isSaleMode &&
               store.status !== "published" &&
               !stripeReady ? (
                 <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-950">
@@ -2084,7 +2155,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                     disabled={saving || stripeLoading}
                     onClick={() => void setStatus("published")}
                   >
-                    {mode !== "review" && mode !== "show" && !stripeReady
+                    {isSaleMode && !stripeReady
                       ? "Connect Stripe to publish"
                       : "Publish"}
                   </Button>
@@ -2691,7 +2762,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 </p>
                 <p className="mt-1 text-[13px] text-[#616161]">
                   {store.status === "published"
-                    ? "Send this link to your client so their team can order."
+                    ? isRequestMode
+                      ? "Send this link to your client — they can come back and submit a new order request anytime."
+                      : "Send this link to your client so their team can order."
                     : "Publish the store to activate this link for shoppers."}
                 </p>
               </div>
@@ -2709,11 +2782,11 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
 
             {store.status !== "published" ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-950">
-                {mode !== "review" && mode !== "show" && !stripeReady
+                {isSaleMode && !stripeReady
                   ? "This sale store stays a draft until Stripe is connected. Connect under Settings → Payments, then publish to activate the share link."
                   : "This store is still a draft. Shoppers can’t open the link until you publish."}
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {mode !== "review" && mode !== "show" && !stripeReady ? (
+                  {isSaleMode && !stripeReady ? (
                     <Button
                       type="button"
                       className={dashboardPrimaryButtonClass}
@@ -2798,7 +2871,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 />
                 Storefront customized
               </li>
-              {mode !== "review" && mode !== "show" ? (
+              {isSaleMode ? (
                 <li className="flex items-center gap-2">
                   <Check
                     className={cn(
@@ -2824,7 +2897,55 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
               </li>
             </ul>
           </div>
+
+          {store.mode === "request" ? (
+            <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-[#303030]">
+                    Bring them back for the next order
+                  </p>
+                  <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-[#616161]">
+                    This link never expires. Months from now, send{" "}
+                    {store.company || store.customerName || "your client"} a
+                    quick “need anything new?” email and they can submit
+                    another request in a couple of minutes.
+                  </p>
+                  {store.reminders?.[0] ? (
+                    <p className="mt-2 text-[12px] text-[#8a8a8a]">
+                      Last reminder sent{" "}
+                      {formatDate(store.reminders[0].sentAt)} to{" "}
+                      {store.reminders[0].sentCount}{" "}
+                      {store.reminders[0].sentCount === 1 ? "person" : "people"}
+                      .
+                    </p>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  className={cn(dashboardPrimaryButtonClass, "shrink-0")}
+                  disabled={store.status !== "published"}
+                  onClick={() => setReminderOpen(true)}
+                >
+                  Send a reminder
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </div>
+      ) : null}
+
+      {store.mode === "request" ? (
+        <StoreRequestReminderDialog
+          open={reminderOpen}
+          onOpenChange={setReminderOpen}
+          store={store}
+          shareUrl={shareUrl || ""}
+          submissions={submissions}
+          onSent={(reminders) =>
+            setStore((prev) => (prev ? { ...prev, reminders } : prev))
+          }
+        />
       ) : null}
 
       {tab === "employees" &&
@@ -2836,7 +2957,46 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         />
       ) : null}
 
-      {tab === "orders" && !isClientStoreShowMode({ mode }) ? (
+      {tab === "orders" && store.mode === "request" ? (
+        <StoreRequestsPanel
+          store={store}
+          shareUrl={shareUrl || ""}
+          submissions={submissions}
+          onUpdateStatus={async (submissionId, status) => {
+            const token = await getIdToken();
+            if (!token) throw new Error("Not signed in.");
+            const res = await updateClientStoreSubmission(
+              token,
+              submissionId,
+              status
+            );
+            setSubmissions((prev) =>
+              prev.map((row) =>
+                row.id === submissionId ? res.submission : row
+              )
+            );
+          }}
+          onConvert={async (submissionId) => {
+            const token = await getIdToken();
+            if (!token) throw new Error("Not signed in.");
+            const res = await convertClientStoreSubmission(token, {
+              submissionId,
+            });
+            setSubmissions((prev) =>
+              prev.map((row) =>
+                row.id === submissionId ? res.submission : row
+              )
+            );
+          }}
+          onRemindersChange={(reminders) =>
+            setStore((prev) => (prev ? { ...prev, reminders } : prev))
+          }
+        />
+      ) : null}
+
+      {tab === "orders" &&
+      !isClientStoreShowMode({ mode }) &&
+      store.mode !== "request" ? (
         <StoreOrdersPanel
           store={store}
           submissions={submissions}
@@ -2900,7 +3060,9 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
                 ? clientStoreReviewPhase(store) === "voting"
                   ? " Their team can open it and thumbs up or down products."
                   : " Their team can open it, review products, and mark what to include."
-                : " Their team can open it and place size requests."}
+                : isClientStoreRequestMode(store)
+                  ? " They can pick items and sizes and send you an order request — and reuse the same link for every future order."
+                  : " Their team can open it and place size requests."}
             </p>
             <div className="mt-5 flex gap-2">
               <Input

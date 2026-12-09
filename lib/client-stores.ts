@@ -1,7 +1,10 @@
 export type ClientStoreStatus = "draft" | "published" | "closed";
 
-/** order = sale. review = company preview. show = browse-only promo site. */
-export type ClientStoreMode = "order" | "review" | "show";
+/**
+ * order = sale. request = reusable order-request link (no payment).
+ * show = browse-only promo site. review = legacy company preview (existing stores only).
+ */
+export type ClientStoreMode = "order" | "request" | "review" | "show";
 
 export type ClientStoreSellPriceMode = "markup" | "fixed";
 
@@ -122,7 +125,10 @@ export type ClientStoreColorVariant = {
   colorHex?: string;
   swatchUrl?: string;
   enabled: boolean;
-  /** [0] front, [1] back, then extra angles as needed. */
+  /**
+   * Semantic slots for Design studio: [0] front, [1] back, then extras.
+   * Storefront gallery order is controlled by mockupDisplayOrder.
+   */
   mockupUrls: string[];
   /**
    * Pristine blank sources (usually vendor photo URLs) the Design studio
@@ -130,6 +136,12 @@ export type ClientStoreColorVariant = {
    * mockup. Slot-aligned with mockupUrls.
    */
   blankMockupUrls?: string[];
+  /**
+   * Storefront gallery order as indices into mockupUrls (filled slots only).
+   * Example: [1, 0] shows the back mockup first, then front. Omitted = natural
+   * slot order (front → back → extras).
+   */
+  mockupDisplayOrder?: number[];
 };
 
 /** Quantity tier: when product total qty >= minQty, use this unit price. */
@@ -228,7 +240,7 @@ export type ClientStoreSettings = {
   shippingMode?: ClientStoreShippingMode;
   collectShippingAddress: boolean;
   orderInstructions?: string;
-  /** Prompt shown on review storefronts. */
+  /** Intro prompt shown on review and order request storefronts. */
   reviewPrompt?: string;
   /** Review stores hide prices unless this is true. */
   showPrices?: boolean;
@@ -354,6 +366,18 @@ export type ClientStore = {
   sharePath?: string;
   /** Aggregated thumbs for review stores. */
   voteSummary?: ClientStoreVoteSummaryRow[];
+  /** Recent "time for a new order?" emails (order request stores). */
+  reminders?: ClientStoreReminder[];
+};
+
+export type ClientStoreReminder = {
+  id: string;
+  sentAt: string;
+  sentBy?: string;
+  subject?: string;
+  recipientCount: number;
+  sentCount: number;
+  recipients?: string[];
 };
 
 export type ClientStoreSubmissionStatus =
@@ -378,6 +402,8 @@ export type ClientStoreSubmissionItem = {
   qty: number;
   unitPrice: number;
   lineTotal: number;
+  /** Color-specific storefront image captured at submit time. */
+  mockupUrl?: string;
 };
 
 export type ClientStoreReviewDecisionRow = {
@@ -414,12 +440,14 @@ export type ClientStoreSubmission = {
   shareId: string;
   customerId: string;
   storeName: string;
-  kind?: "order" | "review";
+  kind?: "order" | "request" | "review";
   status: ClientStoreSubmissionStatus;
   shopper: {
     name: string;
     email?: string;
     phone?: string;
+    /** Team / organization (order requests). */
+    company?: string;
     notes?: string;
     shippingAddress?: {
       line1?: string;
@@ -434,14 +462,41 @@ export type ClientStoreSubmission = {
   includedCount?: number;
   excludedCount?: number;
   subtotal: number;
+  /** Order requests: optional in-hands date (YYYY-MM-DD). */
+  neededBy?: string;
+  /** Order requests: products submitted under their minimum (soft warning). */
+  minimumWarnings?: {
+    productId: string;
+    productName: string;
+    minOrderQty: number;
+    qty: number;
+  }[];
   payment?: {
-    status?: "pending" | "paid" | "failed";
+    status?:
+      | "pending"
+      | "paid"
+      | "failed"
+      | "partially_refunded"
+      | "refunded";
     provider?: string;
     amount?: number;
+    /** Store credit applied at checkout (dollars). */
+    creditApplied?: number;
+    cartSubtotal?: number;
     paidAt?: string | null;
     checkoutSessionId?: string | null;
+    paymentIntentId?: string | null;
+    stripeAccountId?: string | null;
     applicationFeeCents?: number | null;
     platformFeePercent?: number | null;
+    /** Total refunded so far (card + restored credit). */
+    refundedAmount?: number;
+    stripeRefundedAmount?: number;
+    creditRefundedAmount?: number;
+    refundIds?: string[];
+    refundedAt?: string | null;
+    lastRefundReason?: string | null;
+    lastRefundAuthor?: string | null;
   };
   /** Internal shop notes on this storefront order. */
   staffNotes?: ClientStoreSubmissionStaffNote[];
@@ -890,10 +945,10 @@ export const CLIENT_STORE_MODE_OPTIONS: {
     body: "Shoppers pick sizes and buy. Prices stay on, and checkout takes a card when Stripe is connected.",
   },
   {
-    value: "review",
-    label: "Review",
-    title: "Review store",
-    body: "A preview for a company. They browse the products you attach and mark include or pass.",
+    value: "request",
+    label: "Order request",
+    title: "Order request store",
+    body: "A link your customer keeps. They pick items, colors, and sizes and send a request anytime — no payment. You confirm and turn it into an order.",
   },
   {
     value: "show",
@@ -903,7 +958,19 @@ export const CLIENT_STORE_MODE_OPTIONS: {
   },
 ];
 
+export const DEFAULT_REQUEST_PROMPT =
+  "Pick the items you need, choose colors and sizes, and send us your request. No payment needed — we’ll confirm pricing and timing and get the ball rolling.";
+
+/** Legacy type — kept so existing review stores still render and can switch away. */
+export const CLIENT_STORE_LEGACY_REVIEW_OPTION = {
+  value: "review" as ClientStoreMode,
+  label: "Review",
+  title: "Review store (legacy)",
+  body: "Company preview with include / pass. No longer offered for new stores — switch to Order request to collect real requests.",
+};
+
 export function clientStoreModeOption(mode?: ClientStoreMode) {
+  if (mode === "review") return CLIENT_STORE_LEGACY_REVIEW_OPTION;
   return (
     CLIENT_STORE_MODE_OPTIONS.find((option) => option.value === mode) ||
     CLIENT_STORE_MODE_OPTIONS[0]!
@@ -918,6 +985,46 @@ export function isClientStoreReviewMode(store?: {
   mode?: ClientStoreMode;
 } | null): boolean {
   return store?.mode === "review";
+}
+
+export function isClientStoreRequestMode(store?: {
+  mode?: ClientStoreMode;
+} | null): boolean {
+  return store?.mode === "request";
+}
+
+/** Sale stores take card payment at checkout; every other type is payment-free. */
+export function isClientStoreSaleMode(store?: {
+  mode?: ClientStoreMode;
+} | null): boolean {
+  const mode = store?.mode;
+  return !mode || mode === "order";
+}
+
+export function isClientStoreRequestSubmission(
+  submission?: Pick<ClientStoreSubmission, "kind"> | null
+): boolean {
+  return submission?.kind === "request";
+}
+
+/** Order request status copy (reuses the shared submission status values). */
+export function clientStoreRequestStatusLabel(
+  status: ClientStoreSubmissionStatus,
+  options: { converted?: boolean } = {}
+): string {
+  if (options.converted || status === "converted") return "Order created";
+  if (status === "reviewed") return "In review";
+  if (status === "cancelled") return "Declined";
+  return "New";
+}
+
+export function clientStoreSubmissionPieces(
+  submission: Pick<ClientStoreSubmission, "items">
+): number {
+  return (submission.items || []).reduce(
+    (sum, item) => sum + (Number(item.qty) || 0),
+    0
+  );
 }
 
 export function isClientStoreShowMode(store?: {
@@ -947,7 +1054,10 @@ export function clientStoreToPublicPreview(
   store: ClientStore,
   options: { paymentsEnabled?: boolean } = {}
 ): PublicClientStore {
-  const mode = store.mode === "review" || store.mode === "show" ? store.mode : "order";
+  const mode =
+    store.mode === "review" || store.mode === "show" || store.mode === "request"
+      ? store.mode
+      : "order";
   const showPrices =
     mode === "order" ? true : store.settings?.showPrices === true;
   const paymentsEnabled = options.paymentsEnabled === true;
@@ -1281,6 +1391,50 @@ function uniqueUrls(urls: string[]): string[] {
   return out;
 }
 
+/**
+ * Resolve storefront gallery order for a color's mockup slots.
+ * Keeps Design-studio slot indices intact (0=front, 1=back) while letting
+ * merchants choose which angle shoppers see first.
+ */
+export function normalizeMockupDisplayOrder(
+  mockupUrls: string[] | undefined,
+  displayOrder?: number[] | null
+): number[] {
+  const urls = mockupUrls || [];
+  const filled = urls
+    .map((url, index) => ({ url: (url || "").trim(), index }))
+    .filter((entry) => Boolean(entry.url));
+  if (!filled.length) return [];
+
+  const valid = new Set(filled.map((entry) => entry.index));
+  const ordered: number[] = [];
+  const seen = new Set<number>();
+
+  for (const index of displayOrder || []) {
+    if (!Number.isInteger(index) || !valid.has(index) || seen.has(index)) {
+      continue;
+    }
+    ordered.push(index);
+    seen.add(index);
+  }
+  for (const entry of filled) {
+    if (seen.has(entry.index)) continue;
+    ordered.push(entry.index);
+    seen.add(entry.index);
+  }
+  return ordered;
+}
+
+/** Mockup URLs for a color in storefront gallery order. */
+export function getOrderedMockupUrls(
+  variant: Pick<ClientStoreColorVariant, "mockupUrls" | "mockupDisplayOrder">
+): string[] {
+  const urls = variant.mockupUrls || [];
+  return normalizeMockupDisplayOrder(urls, variant.mockupDisplayOrder)
+    .map((index) => (urls[index] || "").trim())
+    .filter(Boolean);
+}
+
 export function getMockupsForColor(
   product: Pick<
     ClientStoreProduct,
@@ -1298,7 +1452,7 @@ export function getMockupsForColor(
             variant.name.toLowerCase() === colorName.toLowerCase()
         )
       : variants.find((variant) => variant.enabled !== false);
-    const urls = (match?.mockupUrls || []).filter(Boolean);
+    const urls = match ? getOrderedMockupUrls(match) : [];
     if (urls.length > 0) return uniqueUrls([...urls, ...locationUrls]);
   }
   if (product.mockupUrl) {
@@ -1349,8 +1503,9 @@ export function getProductCardImages(
             variant.name.toLowerCase() === colorName.toLowerCase()
         )
       : variants.find((variant) => variant.enabled !== false);
-    const urls = (match?.mockupUrls || []).filter(Boolean);
+    const urls = match ? getOrderedMockupUrls(match) : [];
     if (urls.length > 0) {
+      // "front"/"back" here means primary + hover secondary in gallery order.
       front = urls[0];
       back = urls[1] && urls[1] !== urls[0] ? urls[1] : undefined;
     }
@@ -1555,21 +1710,45 @@ export function syncProductDerivedFields(
         (name) => name.toLowerCase() === requestedColor.toLowerCase()
       )
     : undefined;
-  const allMockups = enabled.flatMap((variant) =>
-    (variant.mockupUrls || []).filter(Boolean)
-  );
+  const allMockups = enabled.flatMap((variant) => getOrderedMockupUrls(variant));
 
   return {
     ...product,
     brand: requestedBrand || undefined,
-    colorVariants: enabled.map((variant) => ({
-      ...variant,
-      name: variant.name.trim(),
-      mockupUrls: (variant.mockupUrls || []).filter(Boolean).slice(0, 6),
-      blankMockupUrls: variant.blankMockupUrls
-        ? variant.blankMockupUrls.slice(0, 6)
-        : undefined,
-    })),
+    colorVariants: enabled.map((variant) => {
+      const rawUrls = variant.mockupUrls || [];
+      const kept: Array<{ oldIndex: number; url: string }> = [];
+      rawUrls.forEach((url, oldIndex) => {
+        const trimmed = (url || "").trim();
+        if (!trimmed) return;
+        kept.push({ oldIndex, url: trimmed });
+      });
+      const nextUrls = kept.map((entry) => entry.url).slice(0, 6);
+      const oldToNew = new Map(
+        kept.map((entry, newIndex) => [entry.oldIndex, newIndex])
+      );
+      const nextOrder = normalizeMockupDisplayOrder(
+        rawUrls,
+        variant.mockupDisplayOrder
+      )
+        .map((oldIndex) => oldToNew.get(oldIndex))
+        .filter((index): index is number => typeof index === "number")
+        .slice(0, 6);
+      const orderIsDefault = nextOrder.every(
+        (index, position) => index === position
+      );
+
+      return {
+        ...variant,
+        name: variant.name.trim(),
+        mockupUrls: nextUrls,
+        blankMockupUrls: variant.blankMockupUrls
+          ? variant.blankMockupUrls.slice(0, 6)
+          : undefined,
+        mockupDisplayOrder:
+          nextOrder.length > 1 && !orderIsDefault ? nextOrder : undefined,
+      };
+    }),
     colors,
     // Keep "" when cleared — undefined is stripped from the request body and
     // the backend then falls back to colors[0].

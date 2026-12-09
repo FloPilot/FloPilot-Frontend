@@ -2903,6 +2903,35 @@ export async function updateClientStoreSubmissionShopper(
   });
 }
 
+export async function refundClientStoreSubmission(
+  token: string,
+  input: {
+    submissionId: string;
+    /** Dollars. Omit for a full remaining refund. */
+    amount?: number;
+    reason?: string;
+  }
+) {
+  return callApi<{
+    submission: import("@/lib/client-stores").ClientStoreSubmission;
+    refund: {
+      amount: number;
+      stripeAmount: number;
+      creditAmount: number;
+      fullyRefunded: boolean;
+      stripeRefundId: string | null;
+    };
+  }>("refundClientStoreSubmission", {
+    method: "POST",
+    token,
+    body: {
+      submissionId: input.submissionId,
+      ...(input.amount != null ? { amount: input.amount } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+    },
+  });
+}
+
 export async function convertClientStoreSubmission(
   token: string,
   input: {
@@ -3012,6 +3041,10 @@ export async function submitClientStoreOrder(
     email?: string;
     phone?: string;
     notes?: string;
+    /** Order request stores: team / organization. */
+    company?: string;
+    /** Order request stores: in-hands date (YYYY-MM-DD). */
+    neededBy?: string;
     password?: string;
     employeeCode?: string;
     shippingAddress?: {
@@ -3191,6 +3224,35 @@ export async function emailClientStoreEmployees(
       message?: string | null;
     }[];
   }>("emailClientStoreEmployees", {
+    method: "POST",
+    token,
+    body: { storeId, ...body },
+  });
+}
+
+export async function emailClientStoreRequestReminder(
+  token: string,
+  storeId: string,
+  body: {
+    recipients: { email: string; name?: string }[];
+    subject?: string;
+    message: string;
+  }
+) {
+  return callApi<{
+    sent: number;
+    failed: number;
+    devMode?: boolean;
+    storeUrl?: string;
+    results: {
+      email: string;
+      sent: boolean;
+      dev?: boolean;
+      error?: string | null;
+    }[];
+    reminder: import("@/lib/client-stores").ClientStoreReminder | null;
+    reminders: import("@/lib/client-stores").ClientStoreReminder[];
+  }>("emailClientStoreRequestReminder", {
     method: "POST",
     token,
     body: { storeId, ...body },

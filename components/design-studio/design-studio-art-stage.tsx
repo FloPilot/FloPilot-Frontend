@@ -9,6 +9,8 @@ import {
 import {
   ArtworkLoadError,
   composeDesignMockup,
+  DESIGN_CANVAS_SIZE,
+  STORE_MOCKUP_EXPORT_SIZE,
 } from "@/lib/order-design-mockup";
 import { dashboardInsetSurfaceClass } from "@/lib/dashboard-styles";
 import type { OrderDesignMockup } from "@/types";
@@ -114,6 +116,9 @@ export function DesignStudioArtStage({
           stageMode: isColorStage ? "color" : "garment",
           artworkLayers: otherLayers,
           transform: { x: 0.5, y: 0.5, scale: 0.28, rotation: 0 },
+          // When art is deselected (baked into the base), render sharper so
+          // click-off previews match the crisp Save export more closely.
+          size: selectedLayerId ? DESIGN_CANVAS_SIZE : STORE_MOCKUP_EXPORT_SIZE,
         });
         if (!cancelled) setBasePreviewUrl(composed);
       } catch (err) {
@@ -366,7 +371,7 @@ export function DesignStudioArtStage({
 
         {!composingBase && selectedLayer ? (
           <p className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-white/90 px-2 py-1 text-[11px] font-medium text-[#616161]">
-            Drag to move · corner handles to resize · click blank to deselect
+            Drag to move · corner handles to resize · click blank to lock placement
           </p>
         ) : !composingBase && layers.length > 0 ? (
           <p className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-white/90 px-2 py-1 text-[11px] font-medium text-[#616161]">

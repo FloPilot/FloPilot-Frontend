@@ -282,8 +282,8 @@ export async function readImagePreviewDataUrl(
   }
 }
 
-/** Store product mockups — smaller target so data URLs fit Firestore/API limits. */
-const MAX_STORE_MOCKUP_BYTES = 320 * 1024;
+/** Store product mockups — keep crisp while fitting Firestore/API limits. */
+export const MAX_STORE_MOCKUP_BYTES = 450 * 1024;
 
 function loadImageFromUrl(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -320,7 +320,7 @@ export async function compressStoreMockupDataUrl(
     canvas.height = h;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    for (let quality = 0.92; quality >= 0.48; quality -= 0.07) {
+    for (let quality = 0.95; quality >= 0.58; quality -= 0.05) {
       const webp = canvas.toDataURL("image/webp", quality);
       if (
         webp.startsWith("data:image/webp") &&
@@ -331,9 +331,9 @@ export async function compressStoreMockupDataUrl(
       const jpeg = canvas.toDataURL("image/jpeg", quality);
       if (dataUrlByteSize(jpeg) <= MAX_STORE_MOCKUP_BYTES) return jpeg;
     }
-    maxDim = Math.floor(maxDim * 0.72);
+    maxDim = Math.floor(maxDim * 0.78);
   }
-  return canvas.toDataURL("image/jpeg", 0.42);
+  return canvas.toDataURL("image/jpeg", 0.55);
 }
 
 export async function readStoreMockupDataUrl(

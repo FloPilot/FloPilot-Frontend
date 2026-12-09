@@ -1476,6 +1476,7 @@ export type StaffNotificationType =
   | "machine_issue"
   | "support_ticket"
   | "task_assigned"
+  | "store_request"
   | "general";
 
 export interface StaffNotification {

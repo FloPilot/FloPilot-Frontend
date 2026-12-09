@@ -10,6 +10,7 @@ export const NOTIFICATION_TYPE_LABELS: Record<StaffNotificationType, string> = {
   machine_issue: "Machine issue",
   support_ticket: "Support ticket",
   task_assigned: "Task assigned",
+  store_request: "Order request",
   general: "General",
 };
 

@@ -10,10 +10,10 @@ import type { DesignPlacementPreset } from "@/lib/shop-settings";
 /** Live stage / editor canvas size (keep modest for snappy drag). */
 export const DESIGN_CANVAS_SIZE = 720;
 /**
- * Higher-res export for store product mockups so logos stay clear on the
- * storefront. Still compressed to the store payload budget after compose.
+ * High-res export for store product mockups so logos stay crisp on the
+ * storefront. Clarity enhance + payload compress run after compose.
  */
-export const STORE_MOCKUP_EXPORT_SIZE = 1080;
+export const STORE_MOCKUP_EXPORT_SIZE = 1400;
 
 const CATALOG_COLOR_HEX: Record<string, string> = {
   heather: "#9CA3AF",
@@ -428,9 +428,9 @@ export async function composeDesignMockup(options: {
 
   const encodeCompose = () => {
     // Prefer WebP for sharper logos at the same payload size; fall back to JPEG.
-    const webp = canvas.toDataURL("image/webp", 0.92);
+    const webp = canvas.toDataURL("image/webp", 0.96);
     if (webp.startsWith("data:image/webp")) return webp;
-    return canvas.toDataURL("image/jpeg", 0.92);
+    return canvas.toDataURL("image/jpeg", 0.95);
   };
 
   // Color backdrop: solid garment color — for neck labels, tags, etc.
