@@ -112,6 +112,24 @@ function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   });
 }
 
+/** True when the decoded bitmap has meaningful alpha (transparent logos). */
+function canvasHasTransparency(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): boolean {
+  try {
+    const { data } = ctx.getImageData(0, 0, width, height);
+    const step = Math.max(4, Math.floor(data.length / 4000) * 4);
+    for (let i = 3; i < data.length; i += step) {
+      if (data[i] < 250) return true;
+    }
+  } catch {
+    // Tainted canvas — assume opaque and fall back to JPEG.
+  }
+  return false;
+}
+
 async function compressImageToDataUrl(
   file: File,
   maxBytes = MAX_PREVIEW_BYTES
@@ -124,6 +142,7 @@ async function compressImageToDataUrl(
   if (!ctx) return "";
 
   let maxDim = MAX_DIMENSION;
+  let preserveAlpha: boolean | null = null;
 
   while (maxDim >= 480) {
     const scale = Math.min(1, maxDim / Math.max(width, height));
@@ -134,14 +153,46 @@ async function compressImageToDataUrl(
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
 
-    for (let quality = 0.88; quality >= 0.42; quality -= 0.08) {
-      const dataUrl = canvas.toDataURL("image/jpeg", quality);
-      if (dataUrlByteSize(dataUrl) <= maxBytes) {
-        return dataUrl;
+    if (preserveAlpha === null) {
+      // JPEG flattens transparent pixels to black — keep PNG/WebP for logos.
+      preserveAlpha =
+        /png|webp|gif/i.test(file.type) ||
+        /\.(png|webp|gif)$/i.test(file.name) ||
+        canvasHasTransparency(ctx, w, h);
+    }
+
+    if (preserveAlpha) {
+      // Prefer lossless PNG first so logos keep a clean alpha channel.
+      const png = canvas.toDataURL("image/png");
+      if (dataUrlByteSize(png) <= maxBytes) return png;
+
+      for (let quality = 0.96; quality >= 0.55; quality -= 0.07) {
+        const webp = canvas.toDataURL("image/webp", quality);
+        if (
+          webp.startsWith("data:image/webp") &&
+          dataUrlByteSize(webp) <= maxBytes
+        ) {
+          return webp;
+        }
+      }
+    } else {
+      for (let quality = 0.88; quality >= 0.42; quality -= 0.08) {
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        if (dataUrlByteSize(dataUrl) <= maxBytes) {
+          return dataUrl;
+        }
       }
     }
 
     maxDim = Math.floor(maxDim * 0.72);
+  }
+
+  if (preserveAlpha) {
+    const png = canvas.toDataURL("image/png");
+    if (dataUrlByteSize(png) <= maxBytes) return png;
+    const webp = canvas.toDataURL("image/webp", 0.55);
+    if (webp.startsWith("data:image/webp")) return webp;
+    return png;
   }
 
   return canvas.toDataURL("image/jpeg", 0.42);
@@ -320,20 +371,35 @@ export async function compressStoreMockupDataUrl(
     canvas.height = h;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
+    const preserveAlpha = canvasHasTransparency(ctx, w, h);
     for (let quality = 0.95; quality >= 0.58; quality -= 0.05) {
-      const webp = canvas.toDataURL("image/webp", quality);
-      if (
-        webp.startsWith("data:image/webp") &&
-        dataUrlByteSize(webp) <= MAX_STORE_MOCKUP_BYTES
-      ) {
-        return webp;
+      if (preserveAlpha) {
+        const png = canvas.toDataURL("image/png");
+        if (dataUrlByteSize(png) <= MAX_STORE_MOCKUP_BYTES) return png;
+        const webp = canvas.toDataURL("image/webp", quality);
+        if (
+          webp.startsWith("data:image/webp") &&
+          dataUrlByteSize(webp) <= MAX_STORE_MOCKUP_BYTES
+        ) {
+          return webp;
+        }
+      } else {
+        const webp = canvas.toDataURL("image/webp", quality);
+        if (
+          webp.startsWith("data:image/webp") &&
+          dataUrlByteSize(webp) <= MAX_STORE_MOCKUP_BYTES
+        ) {
+          return webp;
+        }
+        const jpeg = canvas.toDataURL("image/jpeg", quality);
+        if (dataUrlByteSize(jpeg) <= MAX_STORE_MOCKUP_BYTES) return jpeg;
       }
-      const jpeg = canvas.toDataURL("image/jpeg", quality);
-      if (dataUrlByteSize(jpeg) <= MAX_STORE_MOCKUP_BYTES) return jpeg;
     }
     maxDim = Math.floor(maxDim * 0.78);
   }
-  return canvas.toDataURL("image/jpeg", 0.55);
+  return canvasHasTransparency(ctx, canvas.width, canvas.height)
+    ? canvas.toDataURL("image/png")
+    : canvas.toDataURL("image/jpeg", 0.55);
 }
 
 export async function readStoreMockupDataUrl(

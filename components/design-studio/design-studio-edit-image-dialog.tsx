@@ -34,7 +34,10 @@ import {
   rgbToHex,
   type DetectedArtworkColor,
 } from "@/lib/artwork-color-tools";
-import { removeImageBackground } from "@/lib/order-design-mockup";
+import {
+  artworkHasRemovableBackdropPlate,
+  removeImageBackground,
+} from "@/lib/order-design-mockup";
 import {
   dashboardControlClass,
   dashboardPrimaryButtonClass,
@@ -78,11 +81,45 @@ export function DesignStudioEditImageDialog({
 
   useEffect(() => {
     if (!open) return;
-    setDraftUrl(workingUrl);
     setSelectedIds(new Set());
     setSelectedPmsIds(new Set());
     setError(null);
-    setBgRemoved(workingUrl !== originalUrl);
+
+    let cancelled = false;
+    const alreadyCleaned = workingUrl !== originalUrl;
+
+    // Fresh uploads often keep a black/white “plate” behind already-transparent
+    // logos. Punch that out before color detection so the preview isn't black.
+    void (async () => {
+      if (alreadyCleaned) {
+        if (!cancelled) {
+          setDraftUrl(workingUrl);
+          setBgRemoved(true);
+        }
+        return;
+      }
+      setDraftUrl(workingUrl);
+      setBgRemoved(false);
+      try {
+        const hasPlate = await artworkHasRemovableBackdropPlate(workingUrl);
+        if (cancelled || !hasPlate) return;
+        setBusy("Removing leftover background…");
+        const cleaned = await removeImageBackground(workingUrl);
+        if (cancelled) return;
+        if (cleaned && cleaned !== workingUrl) {
+          setDraftUrl(cleaned);
+          setBgRemoved(true);
+        }
+      } catch {
+        // Manual clean still available in the dialog.
+      } finally {
+        if (!cancelled) setBusy(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [open, workingUrl, originalUrl]);
 
   const runDetect = async (url: string) => {

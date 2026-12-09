@@ -190,101 +190,189 @@ export function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function colorDistance(
+  r: number,
+  g: number,
+  b: number,
+  target: [number, number, number]
+): number {
+  const dr = r - target[0];
+  const dg = g - target[1];
+  const db = b - target[2];
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
 /**
- * Edge-connected background removal for logos / artwork on solid backdrops.
- * Only clears pixels reachable from the image border that match the sampled
- * backdrop — interior colors that match the bg (e.g. white in a logo) stay.
+ * Detect a solid backdrop "plate" behind already-transparent artwork.
+ * Design tools often export a logo on a black/white rectangle with a clear
+ * canvas around it. Letter outlines that happen to be black must NOT count —
+ * we require a high fill-ratio blob (a real rectangle), not thin strokes.
  */
-export async function removeImageBackground(
-  sourceUrl: string,
-  tolerance = 42
-): Promise<string> {
-  const image = await loadImageElement(sourceUrl);
-  const canvas = document.createElement("canvas");
-  canvas.width = image.naturalWidth || image.width;
-  canvas.height = image.naturalHeight || image.height;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return sourceUrl;
+function sampleTransparencyAdjacentPlate(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  tolerance: number
+): [number, number, number] | null {
+  const samples: Array<[number, number, number]> = [];
 
-  ctx.drawImage(image, 0, 0);
-  const { width, height } = canvas;
-  if (width < 2 || height < 2) return sourceUrl;
-
-  const imageData = ctx.getImageData(0, 0, width, height);
-  const data = imageData.data;
-  const pixelCount = width * height;
-
-  const sample = (x: number, y: number) => {
+  const consider = (x: number, y: number) => {
     const i = (y * width + x) * 4;
-    return [data[i], data[i + 1], data[i + 2], data[i + 3]] as const;
+    if (data[i + 3] < 32) return;
+    const neighbors = [
+      [x - 1, y],
+      [x + 1, y],
+      [x, y - 1],
+      [x, y + 1],
+    ] as const;
+    let touchesClear = false;
+    for (const [nx, ny] of neighbors) {
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) {
+        touchesClear = true;
+        break;
+      }
+      if (data[(ny * width + nx) * 4 + 3] < 8) {
+        touchesClear = true;
+        break;
+      }
+    }
+    if (!touchesClear) return;
+    if (samples.length < 4000) {
+      samples.push([data[i], data[i + 1], data[i + 2]]);
+    }
   };
 
-  const corners = [
-    sample(Math.min(2, width - 1), Math.min(2, height - 1)),
-    sample(Math.max(0, width - 3), Math.min(2, height - 1)),
-    sample(Math.min(2, width - 1), Math.max(0, height - 3)),
-    sample(Math.max(0, width - 3), Math.max(0, height - 3)),
-  ].filter((rgba) => rgba[3] > 8);
-
-  if (corners.length === 0) {
-    return canvas.toDataURL("image/png");
-  }
-
-  const avg = corners
-    .reduce(
-      (acc, rgb) => [acc[0] + rgb[0], acc[1] + rgb[1], acc[2] + rgb[2]],
-      [0, 0, 0]
-    )
-    .map((v) => v / corners.length) as [number, number, number];
-
-  const matchesBg = (index: number) => {
-    const i = index * 4;
-    if (data[i + 3] < 8) return true;
-    const dr = data[i] - avg[0];
-    const dg = data[i + 1] - avg[1];
-    const db = data[i + 2] - avg[2];
-    return Math.sqrt(dr * dr + dg * dg + db * db) <= tolerance;
-  };
-
-  const visited = new Uint8Array(pixelCount);
-  const queue = new Int32Array(pixelCount);
-  let head = 0;
-  let tail = 0;
-
-  const enqueue = (x: number, y: number) => {
-    const index = y * width + x;
-    if (visited[index]) return;
-    if (!matchesBg(index)) return;
-    visited[index] = 1;
-    queue[tail++] = index;
-  };
-
-  for (let x = 0; x < width; x++) {
-    enqueue(x, 0);
-    enqueue(x, height - 1);
-  }
-  for (let y = 0; y < height; y++) {
-    enqueue(0, y);
-    enqueue(width - 1, y);
-  }
-
-  while (head < tail) {
-    const index = queue[head++];
-    const x = index % width;
-    const y = (index / width) | 0;
-    if (x > 0) enqueue(x - 1, y);
-    if (x + 1 < width) enqueue(x + 1, y);
-    if (y > 0) enqueue(x, y - 1);
-    if (y + 1 < height) enqueue(x, y + 1);
-  }
-
-  // Clear connected background, then soften the cut edge one pixel inward.
-  for (let index = 0; index < pixelCount; index++) {
-    if (visited[index]) {
-      data[index * 4 + 3] = 0;
+  const step = Math.max(1, Math.floor(Math.min(width, height) / 220));
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      consider(x, y);
     }
   }
 
+  if (samples.length < 24) return null;
+
+  // Majority rim color (not a blend of plate + logo ink on the silhouette).
+  const buckets = new Map<string, { r: number; g: number; b: number; n: number }>();
+  for (const [r, g, b] of samples) {
+    const key = `${Math.round(r / 12) * 12},${Math.round(g / 12) * 12},${Math.round(b / 12) * 12}`;
+    const bucket = buckets.get(key);
+    if (bucket) {
+      bucket.r += r;
+      bucket.g += g;
+      bucket.b += b;
+      bucket.n += 1;
+    } else {
+      buckets.set(key, { r, g, b, n: 1 });
+    }
+  }
+  let dominant: { r: number; g: number; b: number; n: number } | null = null;
+  for (const bucket of buckets.values()) {
+    if (!dominant || bucket.n > dominant.n) dominant = bucket;
+  }
+  if (!dominant || dominant.n / samples.length < 0.45) return null;
+
+  const avg: [number, number, number] = [
+    dominant.r / dominant.n,
+    dominant.g / dominant.n,
+    dominant.b / dominant.n,
+  ];
+
+  // Near-black or near-white only — those are the plates shops complain about.
+  const isBlackPlate = avg[0] <= 36 && avg[1] <= 36 && avg[2] <= 36;
+  const isWhitePlate = avg[0] >= 235 && avg[1] >= 235 && avg[2] >= 235;
+  if (!isBlackPlate && !isWhitePlate) return null;
+
+  // Measure the largest connected blob of that plate color. Thin logo outlines
+  // span a wide bbox with a low fill ratio; a real rectangle fills it.
+  const pixelCount = width * height;
+  const matches = new Uint8Array(pixelCount);
+  for (let index = 0; index < pixelCount; index++) {
+    const i = index * 4;
+    if (data[i + 3] < 32) continue;
+    if (colorDistance(data[i], data[i + 1], data[i + 2], avg) <= tolerance) {
+      matches[index] = 1;
+    }
+  }
+
+  const seen = new Uint8Array(pixelCount);
+  let bestArea = 0;
+  let bestFill = 0;
+  const queue = new Int32Array(pixelCount);
+
+  for (let start = 0; start < pixelCount; start++) {
+    if (!matches[start] || seen[start]) continue;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    seen[start] = 1;
+    let area = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    let touchesClear = false;
+
+    while (head < tail) {
+      const index = queue[head++];
+      area += 1;
+      const x = index % width;
+      const y = (index / width) | 0;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+
+      const neighbors = [
+        index - 1,
+        index + 1,
+        index - width,
+        index + width,
+      ];
+      const coords = [
+        [x - 1, y],
+        [x + 1, y],
+        [x, y - 1],
+        [x, y + 1],
+      ] as const;
+      for (let n = 0; n < 4; n++) {
+        const nx = coords[n][0];
+        const ny = coords[n][1];
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) {
+          touchesClear = true;
+          continue;
+        }
+        const ni = neighbors[n];
+        if (data[ni * 4 + 3] < 8) touchesClear = true;
+        if (!matches[ni] || seen[ni]) continue;
+        seen[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+
+    if (!touchesClear) continue;
+    const bw = Math.max(1, maxX - minX + 1);
+    const bh = Math.max(1, maxY - minY + 1);
+    const fill = area / (bw * bh);
+    if (area > bestArea) {
+      bestArea = area;
+      bestFill = fill;
+    }
+  }
+
+  // Real plates are chunky. Outline-only logos (Brettski-style) sit ~0.12 fill.
+  const minArea = Math.max(900, Math.floor(pixelCount * 0.035));
+  if (bestArea < minArea || bestFill < 0.28) return null;
+
+  return avg;
+}
+
+function featherClearedEdges(
+  data: Uint8ClampedArray,
+  visited: Uint8Array,
+  width: number,
+  height: number
+) {
+  const pixelCount = width * height;
   const edgeFeather = new Uint8Array(pixelCount);
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
@@ -305,9 +393,174 @@ export async function removeImageBackground(
     const alpha = data[index * 4 + 3];
     data[index * 4 + 3] = Math.max(0, Math.round(alpha * 0.55));
   }
+}
 
+/**
+ * Edge-connected background removal for logos / artwork on solid backdrops.
+ * Only clears pixels reachable from the image border (or from existing
+ * transparency) that match the sampled backdrop — interior logo colors stay.
+ *
+ * Handles two common exports:
+ * 1. Solid canvas (JPEG/PNG with opaque white/black border)
+ * 2. Transparent canvas with a leftover black/white "plate" behind the art
+ */
+export async function removeImageBackground(
+  sourceUrl: string,
+  tolerance = 42
+): Promise<string> {
+  const image = await loadImageElement(sourceUrl);
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth || image.width;
+  canvas.height = image.naturalHeight || image.height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return sourceUrl;
+
+  ctx.drawImage(image, 0, 0);
+  const { width, height } = canvas;
+  if (width < 2 || height < 2) return sourceUrl;
+
+  const imageData = ctx.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const pixelCount = width * height;
+
+  let transparentCount = 0;
+  let opaqueCount = 0;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 8) transparentCount += 1;
+    else if (data[i] > 200) opaqueCount += 1;
+  }
+
+  const sample = (x: number, y: number) => {
+    const i = (y * width + x) * 4;
+    return [data[i], data[i + 1], data[i + 2], data[i + 3]] as const;
+  };
+
+  const corners = [
+    sample(Math.min(2, width - 1), Math.min(2, height - 1)),
+    sample(Math.max(0, width - 3), Math.min(2, height - 1)),
+    sample(Math.min(2, width - 1), Math.max(0, height - 3)),
+    sample(Math.max(0, width - 3), Math.max(0, height - 3)),
+  ].filter((rgba) => rgba[3] > 8);
+
+  let avg: [number, number, number] | null = null;
+  let seedFromTransparency = false;
+
+  if (corners.length > 0) {
+    avg = corners
+      .reduce(
+        (acc, rgb) => [acc[0] + rgb[0], acc[1] + rgb[1], acc[2] + rgb[2]],
+        [0, 0, 0]
+      )
+      .map((v) => v / corners.length) as [number, number, number];
+  } else if (transparentCount > 0) {
+    // Transparent corners: look for a solid plate hugging the clear area.
+    avg = sampleTransparencyAdjacentPlate(data, width, height, tolerance);
+    seedFromTransparency = Boolean(avg);
+  }
+
+  if (!avg) {
+    // Already a clean transparent logo (or no detectable backdrop).
+    return canvas.toDataURL("image/png");
+  }
+
+  const matchesBg = (index: number) => {
+    const i = index * 4;
+    if (data[i + 3] < 8) return true;
+    return colorDistance(data[i], data[i + 1], data[i + 2], avg) <= tolerance;
+  };
+
+  const visited = new Uint8Array(pixelCount);
+  const queue = new Int32Array(pixelCount);
+  let head = 0;
+  let tail = 0;
+
+  const enqueue = (x: number, y: number) => {
+    const index = y * width + x;
+    if (visited[index]) return;
+    if (!matchesBg(index)) return;
+    visited[index] = 1;
+    queue[tail++] = index;
+  };
+
+  if (seedFromTransparency) {
+    // Grow from every transparent pixel into the adjacent plate.
+    for (let index = 0; index < pixelCount; index++) {
+      if (data[index * 4 + 3] < 8) {
+        visited[index] = 1;
+        queue[tail++] = index;
+      }
+    }
+  } else {
+    for (let x = 0; x < width; x++) {
+      enqueue(x, 0);
+      enqueue(x, height - 1);
+    }
+    for (let y = 0; y < height; y++) {
+      enqueue(0, y);
+      enqueue(width - 1, y);
+    }
+  }
+
+  while (head < tail) {
+    const index = queue[head++];
+    const x = index % width;
+    const y = (index / width) | 0;
+    if (x > 0) enqueue(x - 1, y);
+    if (x + 1 < width) enqueue(x + 1, y);
+    if (y > 0) enqueue(x, y - 1);
+    if (y + 1 < height) enqueue(x, y + 1);
+  }
+
+  let clearedOpaque = 0;
+  for (let index = 0; index < pixelCount; index++) {
+    if (!visited[index]) continue;
+    if (data[index * 4 + 3] >= 8) clearedOpaque += 1;
+    data[index * 4 + 3] = 0;
+  }
+
+  // Safety: if cleanup would wipe nearly all ink, keep the original art.
+  // Protects single-color logos and already-broken all-black exports.
+  if (
+    opaqueCount > 0 &&
+    clearedOpaque / opaqueCount > 0.92 &&
+    opaqueCount - clearedOpaque < Math.max(64, opaqueCount * 0.04)
+  ) {
+    return sourceUrl;
+  }
+
+  featherClearedEdges(data, visited, width, height);
   ctx.putImageData(imageData, 0, 0);
   return canvas.toDataURL("image/png");
+}
+
+/**
+ * True when artwork already has transparency but still carries a flat plate
+ * (typical “PNG with no background” export that kept a black/white rectangle).
+ */
+export async function artworkHasRemovableBackdropPlate(
+  sourceUrl: string
+): Promise<boolean> {
+  try {
+    const image = await loadImageElement(sourceUrl);
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (width < 2 || height < 2) return false;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(image, 0, 0);
+    const { data } = ctx.getImageData(0, 0, width, height);
+    let transparent = 0;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 8) transparent += 1;
+    }
+    if (transparent < width * height * 0.05) return false;
+    return Boolean(sampleTransparencyAdjacentPlate(data, width, height, 42));
+  } catch {
+    return false;
+  }
 }
 
 const DEFAULT_STAGE_BACKGROUND = "#f4f4f5";
