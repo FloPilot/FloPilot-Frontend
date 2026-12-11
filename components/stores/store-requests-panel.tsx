@@ -330,8 +330,10 @@ export function StoreRequestsPanel({
             Order requests
           </h2>
           <p className="mt-1 max-w-2xl text-[13px] text-[#8a8a8a]">
-            Every request {client} sends from this store’s link. Confirm sizes
-            and pricing with them, then convert it to a sales order in one click.
+            Every request {client} sends from this store’s link lands here and
+            emails your shop admins. Confirm sizes and pricing with them, then
+            convert it to a sales order in one click — company, needed-by date,
+            and notes come along.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
