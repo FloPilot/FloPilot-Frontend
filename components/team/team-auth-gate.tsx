@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Shield } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { AppLoadingScreen } from "@/components/ui/app-loading-screen";
@@ -14,6 +14,9 @@ export function TeamAuthGate({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
   const router = useRouter();
   const allowed = isPlatformTeamMember(profile);
+  const opened = useRef(false);
+  if (user && allowed) opened.current = true;
+  if (!user) opened.current = false;
 
   useEffect(() => {
     if (!loading && !user) {
@@ -24,6 +27,10 @@ export function TeamAuthGate({ children }: { children: React.ReactNode }) {
       router.replace(teamPortalPath("/login?error=access"));
     }
   }, [loading, user, allowed, router]);
+
+  if (opened.current && user && (allowed || loading)) {
+    return children;
+  }
 
   if (loading) {
     return <AppLoadingScreen fullScreen label="Loading team workspace…" />;

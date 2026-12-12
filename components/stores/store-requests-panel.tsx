@@ -201,6 +201,7 @@ export function StoreRequestsPanel({
   onUpdateStatus,
   onConvert,
   onRemindersChange,
+  onEmailStore,
 }: {
   store: ClientStore;
   shareUrl: string;
@@ -211,6 +212,8 @@ export function StoreRequestsPanel({
   ) => Promise<void>;
   onConvert: (submissionId: string) => Promise<void>;
   onRemindersChange?: (reminders: ClientStoreReminder[]) => void;
+  /** Prefer opening the Share tab email builder when provided. */
+  onEmailStore?: () => void;
 }) {
   const router = useRouter();
   const [filter, setFilter] = useState<RequestFilter>("all");
@@ -349,10 +352,10 @@ export function StoreRequestsPanel({
           <Button
             type="button"
             className={dashboardPrimaryButtonClass}
-            onClick={() => setReminderOpen(true)}
+            onClick={() => (onEmailStore ? onEmailStore() : setReminderOpen(true))}
           >
             <Send className="size-3.5" />
-            Send reminder
+            Email store
           </Button>
         </div>
       </div>
@@ -380,10 +383,10 @@ export function StoreRequestsPanel({
           <Button
             type="button"
             className={cn(dashboardPrimaryButtonClass, "shrink-0")}
-            onClick={() => setReminderOpen(true)}
+            onClick={() => (onEmailStore ? onEmailStore() : setReminderOpen(true))}
           >
             <Mail className="size-3.5" />
-            {requests.length === 0 ? "Email the link" : "Send a reminder"}
+            {requests.length === 0 ? "Email the link" : "Email store"}
           </Button>
         </div>
       ) : null}
@@ -621,10 +624,12 @@ export function StoreRequestsPanel({
             </div>
             <button
               type="button"
-              onClick={() => setReminderOpen(true)}
+              onClick={() =>
+                onEmailStore ? onEmailStore() : setReminderOpen(true)
+              }
               className="inline-flex items-center gap-1 text-[12px] font-medium text-brand-primary hover:underline"
             >
-              Remind them
+              Email them
               <ArrowRight className="size-3.5" />
             </button>
           </div>

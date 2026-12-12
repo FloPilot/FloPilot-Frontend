@@ -9,6 +9,7 @@ import {
   listPurchaseOrders,
   listTeamMembers,
 } from "@/lib/api";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 import type { ShopReportData } from "@/lib/reports/shop-report-data";
 import { EMPTY_SHOP_REPORT_DATA } from "@/lib/reports/shop-report-data";
 
@@ -30,16 +31,27 @@ export function useShopReportData(): {
     getCustomerById,
   } = useSchedule();
   const { settings } = useShopSettings();
-  const { getIdToken } = useAuth();
+  const { getIdToken, profile } = useAuth();
+  const tenantId = profile?.type === "staff" ? profile.tenant.id : null;
+  const extraKey = tenantId ? `reports-extra:${tenantId}` : null;
+  const seededExtra = extraKey
+    ? peekViewCache<{
+        teamMembers: ShopReportData["teamMembers"];
+        inventory: ShopReportData["inventory"];
+        purchaseOrders: ShopReportData["purchaseOrders"];
+      }>(extraKey)
+    : null;
 
   const [teamMembers, setTeamMembers] = useState(
-    EMPTY_SHOP_REPORT_DATA.teamMembers
+    seededExtra?.teamMembers ?? EMPTY_SHOP_REPORT_DATA.teamMembers
   );
-  const [inventory, setInventory] = useState(EMPTY_SHOP_REPORT_DATA.inventory);
+  const [inventory, setInventory] = useState(
+    seededExtra?.inventory ?? EMPTY_SHOP_REPORT_DATA.inventory
+  );
   const [purchaseOrders, setPurchaseOrders] = useState(
-    EMPTY_SHOP_REPORT_DATA.purchaseOrders
+    seededExtra?.purchaseOrders ?? EMPTY_SHOP_REPORT_DATA.purchaseOrders
   );
-  const [extraLoading, setExtraLoading] = useState(true);
+  const [extraLoading, setExtraLoading] = useState(!seededExtra);
   const [extraError, setExtraError] = useState<string | null>(null);
 
   const financials = useMemo(
@@ -53,7 +65,8 @@ export function useShopReportData(): {
   );
 
   const loadExtra = useCallback(async () => {
-    setExtraLoading(true);
+    if (extraKey && peekViewCache(extraKey)) setExtraLoading(false);
+    else setExtraLoading(true);
     setExtraError(null);
     try {
       const token = await getIdToken();
@@ -68,9 +81,15 @@ export function useShopReportData(): {
         listPurchaseOrders(token).catch(() => ({ purchaseOrders: [] })),
       ]);
 
-      setTeamMembers(teamRes.members ?? []);
-      setInventory(inventoryRes.items ?? []);
-      setPurchaseOrders(poRes.purchaseOrders ?? []);
+      const next = {
+        teamMembers: teamRes.members ?? [],
+        inventory: inventoryRes.items ?? [],
+        purchaseOrders: poRes.purchaseOrders ?? [],
+      };
+      setTeamMembers(next.teamMembers);
+      setInventory(next.inventory);
+      setPurchaseOrders(next.purchaseOrders);
+      if (extraKey) writeViewCache(extraKey, next);
     } catch (error) {
       setExtraError(
         error instanceof Error ? error.message : "Failed to load report data"
@@ -78,7 +97,7 @@ export function useShopReportData(): {
     } finally {
       setExtraLoading(false);
     }
-  }, [getIdToken]);
+  }, [getIdToken, extraKey]);
 
   useEffect(() => {
     void loadExtra();

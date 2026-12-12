@@ -36,6 +36,7 @@ import {
   clearStaffDisplayName,
   persistStaffDisplayName,
 } from "@/lib/staff-display-name";
+import { clearViewCache } from "@/lib/view-cache";
 
 type AuthContextValue = {
   user: User | null;
@@ -73,6 +74,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const configured = isFirebaseConfigured();
   /** Bumped when refreshProfile runs so stale onAuthStateChanged handlers cannot overwrite. */
   const profileFetchGeneration = useRef(0);
+  const userRef = useRef<User | null>(null);
+  const profileRef = useRef<MeResponse | null>(null);
+  userRef.current = user;
+  profileRef.current = profile;
 
   const applyProfile = useCallback((me: MeResponse, generation: number) => {
     if (generation !== profileFetchGeneration.current) return;
@@ -84,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ) {
         return current;
       }
+      profileRef.current = me;
       return me;
     });
 
@@ -111,7 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           if (tenants.length > 0) {
             await apiSwitchTenant(token, tenants[0].tenantId);
-            const activeUser = user ?? getFirebaseAuth().currentUser;
+            const activeUser = userRef.current ?? getFirebaseAuth().currentUser;
             const refreshedToken = await activeUser?.getIdToken(true);
             if (refreshedToken) {
               me = await fetchMe(refreshedToken);
@@ -121,7 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               tenantId: portals[0].tenantId,
               customerId: portals[0].customerId,
             });
-            const activeUser = user ?? getFirebaseAuth().currentUser;
+            const activeUser = userRef.current ?? getFirebaseAuth().currentUser;
             const refreshedToken = await activeUser?.getIdToken(true);
             if (refreshedToken) {
               me = await fetchMe(refreshedToken);
@@ -135,7 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       applyProfile(me, generation);
       return me;
     },
-    [user, applyProfile]
+    [applyProfile]
   );
 
   const getIdToken = useCallback(
@@ -157,7 +163,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const generation = ++profileFetchGeneration.current;
-      setLoading(true);
+      const hasSession =
+        profileRef.current?.type === "staff" ||
+        profileRef.current?.type === "portal";
+      // A profile refresh should not unmount the workspace the user is already in.
+      if (!hasSession) setLoading(true);
 
       try {
         const token = await activeUser.getIdToken(forceTokenRefresh);
@@ -186,9 +196,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const auth = getFirebaseAuth();
     return onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
+      userRef.current = nextUser;
       if (!nextUser) {
         profileFetchGeneration.current += 1;
         setProfile(null);
+        profileRef.current = null;
+        setLoading(false);
+        return;
+      }
+
+      const current = profileRef.current;
+      if (
+        current &&
+        (current.type === "staff" || current.type === "portal")
+      ) {
         setLoading(false);
         return;
       }
@@ -227,6 +248,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const auth = getFirebaseAuth();
     await firebaseSignOut(auth);
     setProfile(null);
+    profileRef.current = null;
+    clearViewCache();
     clearTenantBrandingCache();
     clearStaffDisplayName();
     resetTenantBrandingOnDocument();

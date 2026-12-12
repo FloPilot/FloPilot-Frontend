@@ -3259,6 +3259,66 @@ export async function emailClientStoreRequestReminder(
   });
 }
 
+export type ClientStoreShareEmailPreview = {
+  html: string;
+  text: string;
+  subject: string;
+  message: string;
+  defaultSubject: string;
+  defaultMessage: string;
+  ctaLabel: string;
+  storeUrl: string;
+  storeName: string;
+  shopName: string;
+  mode: string;
+};
+
+export async function previewClientStoreShareEmail(
+  token: string,
+  storeId: string,
+  body?: {
+    subject?: string;
+    message?: string;
+    recipientName?: string;
+  }
+) {
+  return callApi<ClientStoreShareEmailPreview>("previewClientStoreShareEmail", {
+    method: "POST",
+    token,
+    body: { storeId, ...(body || {}) },
+  });
+}
+
+export async function emailClientStoreShare(
+  token: string,
+  storeId: string,
+  body: {
+    recipients: { email: string; name?: string }[];
+    subject?: string;
+    message: string;
+    kind?: "share" | "reminder";
+  }
+) {
+  return callApi<{
+    sent: number;
+    failed: number;
+    devMode?: boolean;
+    storeUrl?: string;
+    results: {
+      email: string;
+      sent: boolean;
+      dev?: boolean;
+      error?: string | null;
+    }[];
+    reminder: import("@/lib/client-stores").ClientStoreReminder | null;
+    reminders: import("@/lib/client-stores").ClientStoreReminder[];
+  }>("emailClientStoreShare", {
+    method: "POST",
+    token,
+    body: { storeId, ...body },
+  });
+}
+
 export async function submitClientStoreVote(
   token: string,
   body: {

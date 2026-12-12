@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   AlertCircle,
@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { useCachedResource } from "@/hooks/use-view-cache";
 import { useSchedule } from "@/components/providers/schedule-provider";
 import { useShopSettings } from "@/components/providers/shop-settings-provider";
 import { AppLoadingScreen } from "@/components/ui/app-loading-screen";
@@ -121,10 +122,32 @@ export function InventoryView() {
   const { getIdToken, profile } = useAuth();
   const { activeOrders } = useSchedule();
   const { settings } = useShopSettings();
-  const [items, setItems] = useState<InventoryItem[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const tenantId = profile?.type === "staff" ? profile.tenant.id : null;
+  const {
+    data: inventoryData,
+    loading,
+    error: loadError,
+    refresh: loadData,
+  } = useCachedResource({
+    key: `inventory:${tenantId ?? "none"}`,
+    enabled: profile?.type === "staff",
+    fetcher: async () => {
+      const token = await getIdToken();
+      if (!token) throw new Error("Not signed in");
+      const [inventoryRes, poRes] = await Promise.all([
+        listInventory(token),
+        listPurchaseOrders(token),
+      ]);
+      return {
+        items: inventoryRes.items,
+        purchaseOrders: poRes.purchaseOrders,
+      };
+    },
+  });
+  const items = inventoryData?.items ?? [];
+  const purchaseOrders = inventoryData?.purchaseOrders ?? [];
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? loadError;
 
   const [tab, setTab] = useState<Tab>("receiving");
   const [search, setSearch] = useState("");
@@ -136,44 +159,6 @@ export function InventoryView() {
     undefined
   );
   const [actingId, setActingId] = useState<string | null>(null);
-
-  const loadData = useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) throw new Error("Not signed in");
-    const [inventoryRes, poRes] = await Promise.all([
-      listInventory(token),
-      listPurchaseOrders(token),
-    ]);
-    setItems(inventoryRes.items);
-    setPurchaseOrders(poRes.purchaseOrders);
-  }, [getIdToken]);
-
-  useEffect(() => {
-    if (profile?.type !== "staff") return;
-
-    let cancelled = false;
-
-    async function load() {
-      setLoading(true);
-      setError(null);
-      try {
-        await loadData();
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load inventory"
-          );
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [loadData, profile]);
 
   const warehouses = useMemo(() => {
     const set = new Set<string>(getWarehouseNames(settings.warehouses));
@@ -254,12 +239,12 @@ export function InventoryView() {
     action: () => Promise<unknown>
   ) => {
     setActingId(po.id);
-    setError(null);
+    setActionError(null);
     try {
       await action();
       await loadData();
     } catch (err) {
-      setError(
+      setActionError(
         err instanceof Error ? err.message : "Could not update purchase order"
       );
     } finally {

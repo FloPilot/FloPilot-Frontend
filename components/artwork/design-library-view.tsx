@@ -36,6 +36,11 @@ import {
 } from "@/lib/api";
 import { decorationLabel } from "@/lib/format";
 import { previewForDesign } from "@/lib/design-studio-library";
+import {
+  peekDesignStudioCache,
+  writeDesignStudioCache,
+} from "@/lib/design-studio-cache";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 import { formatOrderNumberWithLabel } from "@/lib/order-display";
 import type { SavedDesign } from "@/types";
 import { cn } from "@/lib/utils";
@@ -250,11 +255,16 @@ function mergeDesignUpdates(
 }
 
 export function DesignLibraryView() {
-  const { getIdToken } = useAuth();
-  const [designs, setDesigns] = useState<SavedDesign[]>([]);
-  const [localArchivedIds, setLocalArchivedIds] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { getIdToken, profile } = useAuth();
+  const tenantId = profile?.type === "staff" ? profile.tenant.id : null;
   const [search, setSearch] = useState("");
+  const designCacheKey = `designs:${tenantId ?? "none"}:${search.trim()}`;
+  const seededDesigns =
+    peekViewCache<SavedDesign[]>(designCacheKey) ??
+    (search.trim() ? null : peekDesignStudioCache());
+  const [designs, setDesigns] = useState<SavedDesign[]>(seededDesigns ?? []);
+  const [localArchivedIds, setLocalArchivedIds] = useState<string[]>([]);
+  const [loading, setLoading] = useState(!seededDesigns);
   const [scope, setScope] = useState<LibraryScope>("active");
   const [customerFilter, setCustomerFilter] = useState(ALL_VALUE);
   const [designCodeFilter, setDesignCodeFilter] = useState(ALL_VALUE);
@@ -267,18 +277,28 @@ export function DesignLibraryView() {
   const load = useCallback(async () => {
     const token = await getIdToken();
     if (!token) return;
-    setLoading(true);
+    const cached =
+      peekViewCache<SavedDesign[]>(designCacheKey) ??
+      (search.trim() ? null : peekDesignStudioCache());
+    if (cached) {
+      setDesigns(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       const { designs: next } = await listDesigns(token, {
         search: search.trim() || undefined,
         includeArchived: true,
       });
       setDesigns(next);
+      writeViewCache(designCacheKey, next);
+      if (!search.trim()) writeDesignStudioCache(next);
       setLocalArchivedIds(readLocalArchivedDesignIds());
     } finally {
       setLoading(false);
     }
-  }, [getIdToken, search]);
+  }, [getIdToken, search, designCacheKey]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

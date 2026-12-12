@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -124,6 +125,7 @@ import {
 } from "@/lib/order-archive";
 import { useAuth } from "@/components/providers/auth-provider";
 import type { DashboardStats } from "@/types";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 import {
   ensureJobRunsForBlocks,
   getRunForBlock,
@@ -644,6 +646,20 @@ function deriveProductionTasks(orders: Order[]): Task[] {
 
 const ScheduleContext = createContext<ScheduleContextValue | null>(null);
 
+type ShopDataSnapshot = {
+  customers: Customer[];
+  orders: Order[];
+  machines: Machine[];
+  scheduleBlocks: ScheduleBlock[];
+  jobRuns: StationJobRun[];
+  dashboardStats: DashboardStats | null;
+  recentOrders: Order[];
+};
+
+function shopCacheKey(sessionKey: string) {
+  return `shop:${sessionKey}`;
+}
+
 export function ScheduleProvider({ children }: { children: ReactNode }) {
   const { profile, getIdToken, user } = useAuth();
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -659,6 +675,12 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
   const [shopDataLoading, setShopDataLoading] = useState(true);
   const [shopDataError, setShopDataError] = useState<string | null>(null);
   const [productionTasks, setProductionTasks] = useState<Task[]>([]);
+  const customersRef = useRef(customers);
+  const ordersRef = useRef(orders);
+  const dashboardStatsRef = useRef(dashboardStats);
+  customersRef.current = customers;
+  ordersRef.current = orders;
+  dashboardStatsRef.current = dashboardStats;
 
   const activeOrders = useMemo(() => excludeArchivedOrders(orders), [orders]);
   const activeScheduleBlocks = useMemo(
@@ -704,10 +726,16 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
   const refreshShopData = useCallback(async () => {
     if (profile?.type !== "staff") return;
 
-    const token = await getIdToken(true);
+    const token = await getIdToken();
     if (!token) return;
 
-    setShopDataLoading(true);
+    const hasData =
+      customersRef.current.length > 0 ||
+      ordersRef.current.length > 0 ||
+      dashboardStatsRef.current != null;
+    if (!hasData) {
+      setShopDataLoading(true);
+    }
     setShopDataError(null);
 
     try {
@@ -758,6 +786,26 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
       setRecentOrders(
         ordersRes.orders.filter((order) => !order.archived).slice(0, 6)
       );
+      if (profile?.type === "staff") {
+        writeViewCache(shopCacheKey(`${profile.tenant.id}:${profile.user.id}`), {
+          customers: customersRes.customers,
+          orders: ordersRes.orders,
+          machines: machinesRes.machines,
+          scheduleBlocks: blocksRes.blocks,
+          jobRuns: ensureJobRunsForBlocks(blocksRes.blocks, runsRes.runs),
+          dashboardStats: {
+            openQuotes: stats.openQuotes,
+            activeOrders: stats.activeOrders,
+            dueThisWeek: stats.dueThisWeek,
+            awaitingApproval: stats.awaitingApproval,
+            productionTasks: stats.productionTasks,
+            lowStockItems: stats.lowStockItems,
+          },
+          recentOrders: ordersRes.orders
+            .filter((order) => !order.archived)
+            .slice(0, 6),
+        } satisfies ShopDataSnapshot);
+      }
 
       const tenantId =
         profile?.type === "staff" ? profile.tenant.id : null;
@@ -797,15 +845,40 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
     profile?.type === "staff"
       ? `${profile.tenant.id}:${profile.user.id}`
       : null;
+  const [hydratedSession, setHydratedSession] = useState<string | null>(null);
+  const refreshShopDataRef = useRef(refreshShopData);
+  refreshShopDataRef.current = refreshShopData;
 
-  useEffect(() => {
+  if (staffSessionKey !== hydratedSession) {
+    setHydratedSession(staffSessionKey);
     if (staffSessionKey) {
-      setShopDataLoading(true);
-      void refreshShopData();
-      return;
-    }
-
-    if (!user) {
+      const cached = peekViewCache<ShopDataSnapshot>(
+        shopCacheKey(staffSessionKey)
+      );
+      if (cached) {
+        setCustomers(cached.customers);
+        setOrders(cached.orders);
+        setProductionTasks(deriveProductionTasks(cached.orders));
+        setMachines(cached.machines);
+        setScheduleBlocks(cached.scheduleBlocks);
+        setJobRuns(cached.jobRuns);
+        setDashboardStats(cached.dashboardStats);
+        setRecentOrders(cached.recentOrders);
+        setShopDataError(null);
+        setShopDataLoading(false);
+      } else {
+        setCustomers([]);
+        setOrders([]);
+        setMachines([]);
+        setScheduleBlocks([]);
+        setJobRuns([]);
+        setProductionTasks([]);
+        setDashboardStats(null);
+        setRecentOrders([]);
+        setShopDataError(null);
+        setShopDataLoading(true);
+      }
+    } else if (!user) {
       setCustomers([]);
       setOrders([]);
       setMachines([]);
@@ -817,7 +890,41 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
       setShopDataError(null);
       setShopDataLoading(false);
     }
-  }, [staffSessionKey, user, refreshShopData]);
+  }
+
+  useEffect(() => {
+    if (!staffSessionKey) return;
+    void refreshShopDataRef.current();
+  }, [staffSessionKey]);
+
+  useEffect(() => {
+    if (!staffSessionKey || shopDataLoading) return;
+    if (customers.length === 0 && orders.length === 0 && !dashboardStats) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      writeViewCache(shopCacheKey(staffSessionKey), {
+        customers,
+        orders,
+        machines,
+        scheduleBlocks,
+        jobRuns,
+        dashboardStats,
+        recentOrders,
+      } satisfies ShopDataSnapshot);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    staffSessionKey,
+    shopDataLoading,
+    customers,
+    orders,
+    machines,
+    scheduleBlocks,
+    jobRuns,
+    dashboardStats,
+    recentOrders,
+  ]);
 
   const applyOrderUpdate = useCallback((order: Order) => {
     setOrders((prev) => {

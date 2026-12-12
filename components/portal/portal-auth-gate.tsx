@@ -13,6 +13,7 @@ export function PortalAuthGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const staffHandled = useRef(false);
+  const portalOpened = useRef(false);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
 
   useEffect(() => {
@@ -27,6 +28,7 @@ export function PortalAuthGate({ children }: { children: React.ReactNode }) {
     if (profile?.type === "portal") {
       setBlockedReason(null);
       staffHandled.current = false;
+      portalOpened.current = true;
       return;
     }
 
@@ -112,6 +114,14 @@ export function PortalAuthGate({ children }: { children: React.ReactNode }) {
         </div>
       </div>
     );
+  }
+
+  if (
+    portalOpened.current &&
+    user &&
+    (profile?.type === "portal" || loading)
+  ) {
+    return children;
   }
 
   if (loading || !user || profile?.type !== "portal") {

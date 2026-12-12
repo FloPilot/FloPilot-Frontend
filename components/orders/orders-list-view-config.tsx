@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 import { useWorkspaceScope } from "@/components/providers/workspace-scope-provider";
 import { CheckpointStatusBadge } from "@/components/orders/order-checkpoint-pills";
 import { EstimateStatusBadge, OrderStatusBadge, RushBadge } from "@/components/status-badges";
@@ -508,8 +509,18 @@ export function OrdersListViewConfig({
   const { getIdToken } = useAuth();
   const { scope: workspaceScope, applyScope, isActive: workspaceActive } =
     useWorkspaceScope();
-  const [views, setViews] = useState<OrderListViewRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [views, setViews] = useState<OrderListViewRecord[]>(
+    () =>
+      peekViewCache<Awaited<ReturnType<typeof fetchOrderListViews>>>(
+        "order-list-views"
+      )?.views ?? []
+  );
+  const [loading, setLoading] = useState(
+    () =>
+      peekViewCache<Awaited<ReturnType<typeof fetchOrderListViews>>>(
+        "order-list-views"
+      ) == null
+  );
   const [editorOpen, setEditorOpen] = useState(false);
   const [draftColumns, setDraftColumns] = useState<OrdersListColumnId[]>(columns);
   const [draftColumnLabels, setDraftColumnLabels] = useState<
@@ -536,11 +547,21 @@ export function OrdersListViewConfig({
   );
 
   const loadViews = useCallback(async () => {
-    setLoading(true);
+    const cached = peekViewCache<Awaited<ReturnType<typeof fetchOrderListViews>>>(
+      "order-list-views"
+    );
+    if (!cached) setLoading(true);
     try {
       const token = await getIdToken();
       if (!token) return;
-      const data = await fetchOrderListViews(token);
+      const data = cached ?? (await fetchOrderListViews(token));
+      if (!cached) writeViewCache("order-list-views", data);
+      if (cached) {
+        void fetchOrderListViews(token).then((fresh) => {
+          writeViewCache("order-list-views", fresh);
+          setViews(fresh.views);
+        }).catch(() => undefined);
+      }
       setViews(data.views);
       onActiveViewChange(data.activeViewId);
       onColumnsChange(

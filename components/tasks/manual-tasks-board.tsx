@@ -19,6 +19,7 @@ import {
 import { ManualTasksPipelineBoard } from "@/components/tasks/manual-tasks-pipeline-board";
 import { TaskDetailDialog } from "@/components/tasks/task-detail-dialog";
 import { useAuth } from "@/components/providers/auth-provider";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 import { useNotifications } from "@/components/providers/notifications-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -175,10 +176,27 @@ export function ManualTasksBoard() {
   const { refresh: refreshNotifications } = useNotifications();
   const currentUser = profile?.type === "staff" ? profile.user : null;
   const myId = currentUser?.id ?? null;
+  const tenantId = profile?.type === "staff" ? profile.tenant.id : null;
+  const tasksCacheKey = tenantId ? `tasks:${tenantId}` : null;
+  const cachedTasks = tasksCacheKey
+    ? peekViewCache<{
+        tasks: ManualTask[];
+        members: AssignableStaffMember[];
+      }>(tasksCacheKey)
+    : null;
 
-  const [tasks, setTasks] = useState<ManualTask[]>([]);
-  const [members, setMembers] = useState<AssignableStaffMember[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [tasks, setTasks] = useState<ManualTask[]>(cachedTasks?.tasks ?? []);
+  const [members, setMembers] = useState<AssignableStaffMember[]>(
+    cachedTasks?.members ?? []
+  );
+  const [loading, setLoading] = useState(!cachedTasks);
+  const [seenTasksKey, setSeenTasksKey] = useState(tasksCacheKey);
+  if (seenTasksKey !== tasksCacheKey) {
+    setSeenTasksKey(tasksCacheKey);
+    setTasks(cachedTasks?.tasks ?? []);
+    setMembers(cachedTasks?.members ?? []);
+    setLoading(!cachedTasks);
+  }
   const [error, setError] = useState<string | null>(null);
 
   const [assigneeFilter, setAssigneeFilter] = useState<AssigneeFilter>("all");
@@ -201,8 +219,8 @@ export function ManualTasksBoard() {
 
   const load = useCallback(async () => {
     const token = await getIdToken();
-    if (!token) return;
-    setLoading(true);
+    if (!token || !tasksCacheKey) return;
+    if (!peekViewCache(tasksCacheKey)) setLoading(true);
     setError(null);
     try {
       const [taskRes, memberRes] = await Promise.all([
@@ -213,6 +231,10 @@ export function ManualTasksBoard() {
       ]);
       setTasks(taskRes.tasks);
       setMembers(memberRes.members);
+      writeViewCache(tasksCacheKey, {
+        tasks: taskRes.tasks,
+        members: memberRes.members,
+      });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not load tasks. Try again."
@@ -220,7 +242,7 @@ export function ManualTasksBoard() {
     } finally {
       setLoading(false);
     }
-  }, [getIdToken]);
+  }, [getIdToken, tasksCacheKey]);
 
   useEffect(() => {
     void load();
