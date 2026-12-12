@@ -35,7 +35,10 @@ import {
   restoreDesignVersion as apiRestoreDesignVersion,
   updateDesign as apiUpdateDesign,
 } from "@/lib/api";
-import { upsertDesignStudioCache } from "@/lib/design-studio-cache";
+import {
+  peekDesignStudioCache,
+  upsertDesignStudioCache,
+} from "@/lib/design-studio-cache";
 import { parseDesignStudioEntryId } from "@/lib/design-studio-library";
 import { decorationLabel, formatDateTime } from "@/lib/format";
 import { formatOrderNumberWithLabel } from "@/lib/order-display";
@@ -214,7 +217,13 @@ export function DesignStudioWorkspace({ entryId }: { entryId: string }) {
   }, [parsed, design]);
 
   const loadDesign = useCallback(async () => {
-    setLoading(true);
+    const cachedDesign =
+      parsed.kind === "design" && parsed.designId
+        ? peekDesignStudioCache()?.find((row) => row.id === parsed.designId) ??
+          null
+        : null;
+    if (cachedDesign) setDesign(cachedDesign);
+    else setLoading(true);
     setError(null);
     try {
       if (parsed.kind === "line" && parsed.lineKind === "order" && parsed.orderId) {
@@ -236,6 +245,7 @@ export function DesignStudioWorkspace({ entryId }: { entryId: string }) {
         if (!parsed.soloFileId.startsWith("order:")) {
           const { design: next } = await getDesign(token, parsed.soloFileId);
           setDesign(next);
+          upsertDesignStudioCache(next);
           return;
         }
         setDesign(null);
@@ -247,6 +257,7 @@ export function DesignStudioWorkspace({ entryId }: { entryId: string }) {
         if (!token) throw new Error("Not signed in");
         const { design: next } = await getDesign(token, parsed.designId);
         setDesign(next);
+        upsertDesignStudioCache(next);
         return;
       }
 
@@ -263,6 +274,7 @@ export function DesignStudioWorkspace({ entryId }: { entryId: string }) {
           if (token) {
             const { design: next } = await getDesign(token, imprint.libraryDesignId);
             setDesign(next);
+            upsertDesignStudioCache(next);
             return;
           }
         }

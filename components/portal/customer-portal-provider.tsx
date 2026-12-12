@@ -14,6 +14,7 @@ import {
   fetchCustomerPortal,
   type CustomerPortalDashboard,
 } from "@/lib/customer-portal-api";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 
 type CustomerPortalContextValue = {
   token: string;
@@ -35,12 +36,14 @@ export function CustomerPortalProvider({
   token: string;
   children: ReactNode;
 }) {
+  const cacheKey = `portal-link:${token}`;
+  const seeded = peekViewCache<CustomerPortalDashboard>(cacheKey);
   const [dashboard, setDashboard] = useState<CustomerPortalDashboard | null>(
-    null
+    seeded
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!seeded);
   const [error, setError] = useState<string | null>(null);
-  const hasDashboardRef = useRef(false);
+  const hasDashboardRef = useRef(seeded != null);
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -48,6 +51,7 @@ export function CustomerPortalProvider({
     try {
       const data = await fetchCustomerPortal(token);
       hasDashboardRef.current = true;
+      writeViewCache(cacheKey, data);
       setDashboard(data);
     } catch (err) {
       setError(
@@ -56,12 +60,14 @@ export function CustomerPortalProvider({
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, cacheKey]);
 
   useEffect(() => {
-    hasDashboardRef.current = false;
+    const cached = peekViewCache<CustomerPortalDashboard>(cacheKey);
+    hasDashboardRef.current = cached != null;
+    if (cached) setDashboard(cached);
     void refresh();
-  }, [refresh]);
+  }, [cacheKey, refresh]);
 
   const accent = dashboard?.shop?.primaryColor || "#2c6ecb";
 

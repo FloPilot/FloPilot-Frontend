@@ -370,14 +370,51 @@ export type ClientStore = {
   reminders?: ClientStoreReminder[];
 };
 
+export type ClientStoreShareDeliveryStatus =
+  | "queued"
+  | "sent"
+  | "delivered"
+  | "opened"
+  | "clicked"
+  | "bounced"
+  | "failed"
+  | string;
+
+export type ClientStoreShareDelivery = {
+  email: string;
+  name?: string;
+  status: ClientStoreShareDeliveryStatus;
+  sent: boolean;
+  error?: string | null;
+  resendId?: string | null;
+  sentAt?: string | null;
+  deliveredAt?: string | null;
+  openedAt?: string | null;
+  openCount?: number;
+  clickedAt?: string | null;
+  clickCount?: number;
+  bouncedAt?: string | null;
+  failedAt?: string | null;
+};
+
 export type ClientStoreReminder = {
   id: string;
+  storeId?: string;
   sentAt: string;
   sentBy?: string;
+  sentByEmail?: string;
   subject?: string;
+  /** Full message body for reuse-as-draft. */
+  message?: string;
+  messagePreview?: string;
+  /** "share" for Share-tab emails; "reminder" for request nudges. */
+  kind?: "share" | "reminder" | string;
   recipientCount: number;
   sentCount: number;
+  failedCount?: number;
+  openedCount?: number;
   recipients?: string[];
+  deliveries?: ClientStoreShareDelivery[];
 };
 
 export type ClientStoreSubmissionStatus =

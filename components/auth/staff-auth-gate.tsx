@@ -63,11 +63,15 @@ export function StaffAuthGate({ children }: { children: React.ReactNode }) {
     configured && !loading && Boolean(user) && profile?.type === "staff";
 
   useEffect(() => {
-    if (!staffReady) {
+    if (!user) {
       setEntered(false);
       setExiting(false);
       return;
     }
+
+    // Once the workspace is open, a token or profile refresh must not tear it
+    // down and show the full-screen loader again.
+    if (!staffReady || entered) return;
 
     setExiting(true);
     const timer = window.setTimeout(() => {
@@ -75,7 +79,7 @@ export function StaffAuthGate({ children }: { children: React.ReactNode }) {
     }, EXIT_MS);
 
     return () => window.clearTimeout(timer);
-  }, [staffReady]);
+  }, [staffReady, user, entered]);
 
   if (!configured) {
     return (

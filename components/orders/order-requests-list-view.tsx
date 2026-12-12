@@ -128,10 +128,21 @@ export function OrderRequestsListView() {
       const token = await getIdToken();
       if (!token) return;
       const existing = peekOrderRequestsListCache();
-      if (!existing) setLoading(true);
+      if (existing) {
+        setAllRequests(existing.requests);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
       setError(null);
       try {
-        const res = await loadOrderRequestsListCached(
+        const freshEnough =
+          !options.force &&
+          existing != null &&
+          Date.now() - existing.fetchedAt < 20_000;
+        const res = freshEnough
+          ? existing
+          : await loadOrderRequestsListCached(
           async () => {
             const data = await listOrderRequests(token);
             return {
@@ -139,7 +150,7 @@ export function OrderRequestsListView() {
               counts: data.counts || buildCounts(data.requests),
             };
           },
-          { force: options.force }
+          { force: Boolean(existing) || options.force }
         );
         setAllRequests(res.requests);
       } catch (err) {

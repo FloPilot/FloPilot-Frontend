@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -39,6 +46,7 @@ import {
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { CSS } from "@dnd-kit/utilities";
 import { useAuth } from "@/components/providers/auth-provider";
+import { peekViewCache, writeViewCache } from "@/lib/view-cache";
 import {
   useRegisterUnsavedChanges,
   useStaffUnsavedChanges,
@@ -57,6 +65,7 @@ import { StoreOnlineSettingsPanel } from "@/components/stores/store-online-setti
 import { StoreOrdersPanel } from "@/components/stores/store-orders-panel";
 import { StoreRequestReminderDialog } from "@/components/stores/store-request-reminder-dialog";
 import { StoreRequestsPanel } from "@/components/stores/store-requests-panel";
+import { StoreSharePanel } from "@/components/stores/store-share-panel";
 import { StoreOverviewDashboard } from "@/components/stores/store-overview-dashboard";
 import { StoreModePicker } from "@/components/stores/store-mode-picker";
 import { StorePagesPanel } from "@/components/stores/store-pages-panel";
@@ -317,6 +326,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   const themeEditorOpen = false;
   const initialTabApplied = useRef(false);
   const productLocationRestored = useRef(false);
+  const editorDirtyRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -388,63 +398,62 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
   );
 
   const load = useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [storeRes, submissionRes] = await Promise.all([
-        getClientStore(token, storeId),
-        listClientStoreSubmissions(token, { storeId }),
-      ]);
-      setStore(storeRes.store);
-      setSubmissions(submissionRes.submissions);
-      const nextName = storeRes.store.name || "";
-      const nextSlug = storeRes.store.slug || "";
+    const cacheKey = `client-store:${storeId}`;
+    const cached = peekViewCache<{
+      store: ClientStore;
+      submissions: ClientStoreSubmission[];
+    }>(cacheKey);
+    const paint = (
+      record: ClientStore,
+      rows: ClientStoreSubmission[]
+    ) => {
+      setStore(record);
+      setSubmissions(rows);
+      const nextName = record.name || "";
+      const nextSlug = record.slug || "";
       const nextPublicUrlSegments = normalizeClientStorePublicUrlSegments(
-        storeRes.store.settings?.publicUrlSegments
+        record.settings?.publicUrlSegments
       );
-      const nextMode = (storeRes.store.mode || "order") as ClientStoreMode;
-      const nextHeadline = storeRes.store.headline || "";
-      const nextDescription = storeRes.store.description || "";
-      const nextShareTitle = storeRes.store.shareTitle || "";
-      const nextShareDescription = storeRes.store.shareDescription || "";
-      const nextShareImageUrl = storeRes.store.shareImageUrl || "";
-      const nextOpensAt = storeRes.store.opensAt?.slice(0, 16) || "";
-      const nextClosesAt = storeRes.store.closesAt?.slice(0, 16) || "";
-      const nextOrderInstructions =
-        storeRes.store.settings?.orderInstructions || "";
+      const nextMode = (record.mode || "order") as ClientStoreMode;
+      const nextHeadline = record.headline || "";
+      const nextDescription = record.description || "";
+      const nextShareTitle = record.shareTitle || "";
+      const nextShareDescription = record.shareDescription || "";
+      const nextShareImageUrl = record.shareImageUrl || "";
+      const nextOpensAt = record.opensAt?.slice(0, 16) || "";
+      const nextClosesAt = record.closesAt?.slice(0, 16) || "";
+      const nextOrderInstructions = record.settings?.orderInstructions || "";
       const nextOrderNumberPrefix = normalizeClientStoreOrderNumberPrefix(
-        storeRes.store.settings?.orderNumberPrefix
+        record.settings?.orderNumberPrefix
       );
-      const nextReviewPrompt = storeRes.store.settings?.reviewPrompt || "";
-      const nextReviewPhase = clientStoreReviewPhase(storeRes.store);
-      const nextShowPrices = storeRes.store.settings?.showPrices === true;
+      const nextReviewPrompt = record.settings?.reviewPrompt || "";
+      const nextReviewPhase = clientStoreReviewPhase(record);
+      const nextShowPrices = record.settings?.showPrices === true;
       const nextPrivateMode = Boolean(
-        storeRes.store.passwordProtected || storeRes.store.hasPassword
+        record.passwordProtected || record.hasPassword
       );
-      const nextCollectEmail = storeRes.store.settings?.collectEmail !== false;
-      const nextCollectPhone = storeRes.store.settings?.collectPhone === true;
+      const nextCollectEmail = record.settings?.collectEmail !== false;
+      const nextCollectPhone = record.settings?.collectPhone === true;
       const nextShippingMode: ClientStoreShippingMode =
-        storeRes.store.settings?.shippingMode === "direct_to_customer" ||
-        storeRes.store.settings?.collectShippingAddress === true
+        record.settings?.shippingMode === "direct_to_customer" ||
+        record.settings?.collectShippingAddress === true
           ? "direct_to_customer"
           : "bulk_ship_pickup";
       const nextCollectShippingAddress =
         nextShippingMode === "direct_to_customer";
       const nextRequireEmployeeAccess =
-        storeRes.store.settings?.requireEmployeeAccess === true;
+        record.settings?.requireEmployeeAccess === true;
       const nextPageBackgroundColor =
-        storeRes.store.settings?.pageBackgroundColor || "#ffffff";
+        record.settings?.pageBackgroundColor || "#ffffff";
       const nextAccent =
         (CUSTOMER_ACCENT_OPTIONS.find(
-          (opt) => opt.key === storeRes.store.accentColorKey
+          (opt) => opt.key === record.accentColorKey
         )?.key as CustomerAccentKey | undefined) || null;
-      const nextTheme = ensureStoreTheme(storeRes.store.theme, {
-        name: storeRes.store.name,
-        headline: storeRes.store.headline,
-        description: storeRes.store.description,
-        heroImageUrl: storeRes.store.heroImageUrl,
+      const nextTheme = ensureStoreTheme(record.theme, {
+        name: record.name,
+        headline: record.headline,
+        description: record.description,
+        heroImageUrl: record.heroImageUrl,
       });
       setName(nextName);
       setSlug(nextSlug);
@@ -499,14 +508,36 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
         accentColorKey: nextAccent,
         theme: nextTheme,
       }));
+      setLoading(false);
+    };
+
+    if (cached) paint(cached.store, cached.submissions);
+    else setLoading(true);
+    setError(null);
+
+    try {
+      const token = await getIdToken();
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+      const [storeRes, submissionRes] = await Promise.all([
+        getClientStore(token, storeId),
+        listClientStoreSubmissions(token, { storeId }),
+      ]);
+      writeViewCache(cacheKey, {
+        store: storeRes.store,
+        submissions: submissionRes.submissions,
+      });
+      if (cached && editorDirtyRef.current) return;
+      paint(storeRes.store, submissionRes.submissions);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load store");
-    } finally {
       setLoading(false);
     }
   }, [getIdToken, storeId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void load();
   }, [load]);
 
@@ -631,6 +662,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
 
   const storeDirty =
     Boolean(store) && !loading && draftSnapshot !== draftBaseline;
+  editorDirtyRef.current = storeDirty || productDirty;
 
   const openThemeEditor = useCallback(
     (pageId?: string) => {
@@ -1598,7 +1630,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           theme={theme}
           submissions={submissions}
           getIdToken={getIdToken}
-          onSendReminder={() => setReminderOpen(true)}
+          onSendReminder={() => requestTabChange("share")}
           onEditTheme={() => openThemeEditor()}
           onOpenTab={(next) => {
             if (next === "themes") {
@@ -2753,186 +2785,76 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
       ) : null}
 
       {tab === "share" ? (
-        <div className="space-y-4">
-          <div className={cn(dashboardCardClass, "space-y-4 p-4 sm:p-5")}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <p className="text-[14px] font-semibold text-[#121a2e]">
-                  Client share link
-                </p>
-                <p className="mt-1 text-[13px] text-[#616161]">
-                  {store.status === "published"
-                    ? isRequestMode
-                      ? "Send this link to your client — they can come back and submit a new order request anytime."
-                      : "Send this link to your client so their team can order."
-                    : "Publish the store to activate this link for shoppers."}
-                </p>
-              </div>
-              <span
-                className={cn(
-                  "inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold",
-                  store.status === "published"
-                    ? "bg-emerald-50 text-emerald-800"
-                    : "bg-[#f4f4f5] text-[#616161]"
-                )}
-              >
-                {clientStoreStatusLabel(store.status)}
-              </span>
-            </div>
-
-            {store.status !== "published" ? (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-950">
-                {isSaleMode && !stripeReady
-                  ? "This sale store stays a draft until Stripe is connected. Connect under Settings → Payments, then publish to activate the share link."
-                  : "This store is still a draft. Shoppers can’t open the link until you publish."}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {isSaleMode && !stripeReady ? (
-                    <Button
-                      type="button"
-                      className={dashboardPrimaryButtonClass}
-                      disabled={saving || stripeLoading}
-                      onClick={() => setStripePublishPromptOpen(true)}
-                    >
-                      Connect Stripe to publish
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      className={dashboardPrimaryButtonClass}
-                      disabled={saving}
-                      onClick={() => void setStatus("published")}
-                    >
-                      Publish & get link
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                readOnly
-                value={shareUrl || ""}
-                className="h-10 border-[#e3e3e3] bg-[#fafafa] text-[12px]"
-              />
-              <Button
-                type="button"
-                className={dashboardControlClass}
-                disabled={!shareUrl || store.status !== "published"}
-                onClick={() => void copyShareLink()}
-              >
-                <Copy className="size-3.5" />
-                {copied ? "Copied" : "Copy link"}
-              </Button>
-              {shareUrl && store.status === "published" ? (
-                <Link
-                  href={shareUrl}
-                  target="_blank"
-                  className={cn(dashboardControlClass, "justify-center")}
-                >
-                  <ExternalLink className="size-3.5" />
-                  Preview
-                </Link>
-              ) : null}
-            </div>
-            {store.hasPassword ? (
-              <p className="text-[12px] text-[#8a8a8a]">
-                Password protected — share the password with your client
-                separately.
+        <StoreSharePanel
+          store={store}
+          shareUrl={shareUrl || ""}
+          submissions={submissions}
+          copied={copied}
+          onCopyLink={() => void copyShareLink()}
+          publishing={saving}
+          stripeReady={stripeReady}
+          onConnectStripe={() => setStripePublishPromptOpen(true)}
+          onPublish={() => void setStatus("published")}
+          onRemindersUpdated={(reminders) =>
+            setStore((prev) => (prev ? { ...prev, reminders } : prev))
+          }
+          checklist={
+            <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
+              <p className="text-[13px] font-semibold text-[#303030]">
+                Ready to share checklist
               </p>
-            ) : null}
-          </div>
-
-          <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
-            <p className="text-[13px] font-semibold text-[#303030]">
-              Ready to share checklist
-            </p>
-            <ul className="mt-3 space-y-2 text-[13px] text-[#616161]">
-              <li className="flex items-center gap-2">
-                <Check
-                  className={cn(
-                    "size-3.5",
-                    enabledProducts.length > 0
-                      ? "text-emerald-600"
-                      : "text-[#c0c0c4]"
-                  )}
-                />
-                {enabledProducts.length} product
-                {enabledProducts.length === 1 ? "" : "s"} ready
-              </li>
-              <li className="flex items-center gap-2">
-                <Check
-                  className={cn(
-                    "size-3.5",
-                    store.logoUrl || store.heroImageUrl || headline
-                      ? "text-emerald-600"
-                      : "text-[#c0c0c4]"
-                  )}
-                />
-                Storefront customized
-              </li>
-              {isSaleMode ? (
+              <ul className="mt-3 space-y-2 text-[13px] text-[#616161]">
                 <li className="flex items-center gap-2">
                   <Check
                     className={cn(
                       "size-3.5",
-                      stripeReady ? "text-emerald-600" : "text-[#c0c0c4]"
+                      enabledProducts.length > 0
+                        ? "text-emerald-600"
+                        : "text-[#c0c0c4]"
                     )}
                   />
-                  {stripeReady
-                    ? "Stripe connected for card checkout"
-                    : "Connect Stripe before going live"}
+                  {enabledProducts.length} product
+                  {enabledProducts.length === 1 ? "" : "s"} ready
                 </li>
-              ) : null}
-              <li className="flex items-center gap-2">
-                <Check
-                  className={cn(
-                    "size-3.5",
-                    store.status === "published"
-                      ? "text-emerald-600"
-                      : "text-[#c0c0c4]"
-                  )}
-                />
-                Published / live
-              </li>
-            </ul>
-          </div>
-
-          {store.mode === "request" ? (
-            <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0">
-                  <p className="text-[13px] font-semibold text-[#303030]">
-                    Bring them back for the next order
-                  </p>
-                  <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-[#616161]">
-                    This link never expires. Months from now, send{" "}
-                    {store.company || store.customerName || "your client"} a
-                    quick “need anything new?” email and they can submit
-                    another request in a couple of minutes.
-                  </p>
-                  {store.reminders?.[0] ? (
-                    <p className="mt-2 text-[12px] text-[#8a8a8a]">
-                      Last reminder sent{" "}
-                      {formatDate(store.reminders[0].sentAt)} to{" "}
-                      {store.reminders[0].sentCount}{" "}
-                      {store.reminders[0].sentCount === 1 ? "person" : "people"}
-                      .
-                    </p>
-                  ) : null}
-                </div>
-                <Button
-                  type="button"
-                  className={cn(dashboardPrimaryButtonClass, "shrink-0")}
-                  disabled={store.status !== "published"}
-                  onClick={() => setReminderOpen(true)}
-                >
-                  Send a reminder
-                </Button>
-              </div>
+                <li className="flex items-center gap-2">
+                  <Check
+                    className={cn(
+                      "size-3.5",
+                      store.logoUrl || store.heroImageUrl || headline
+                        ? "text-emerald-600"
+                        : "text-[#c0c0c4]"
+                    )}
+                  />
+                  Storefront customized
+                </li>
+                {isSaleMode ? (
+                  <li className="flex items-center gap-2">
+                    <Check
+                      className={cn(
+                        "size-3.5",
+                        stripeReady ? "text-emerald-600" : "text-[#c0c0c4]"
+                      )}
+                    />
+                    {stripeReady
+                      ? "Stripe connected for card checkout"
+                      : "Connect Stripe before going live"}
+                  </li>
+                ) : null}
+                <li className="flex items-center gap-2">
+                  <Check
+                    className={cn(
+                      "size-3.5",
+                      store.status === "published"
+                        ? "text-emerald-600"
+                        : "text-[#c0c0c4]"
+                    )}
+                  />
+                  Published / live
+                </li>
+              </ul>
             </div>
-          ) : null}
-        </div>
+          }
+        />
       ) : null}
 
       {store.mode === "request" ? (
@@ -2991,6 +2913,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           onRemindersChange={(reminders) =>
             setStore((prev) => (prev ? { ...prev, reminders } : prev))
           }
+          onEmailStore={() => requestTabChange("share")}
         />
       ) : null}
 

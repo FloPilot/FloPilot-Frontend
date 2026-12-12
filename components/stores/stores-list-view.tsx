@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import {
@@ -13,6 +13,7 @@ import {
   Store,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { useCachedResource } from "@/hooks/use-view-cache";
 import { CreateStoreDialog } from "@/components/stores/create-store-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -119,23 +120,24 @@ function modeTone(mode?: ClientStore["mode"]) {
 
 export function StoresListView() {
   const router = useGuardedRouter();
-  const { getIdToken } = useAuth();
-  const [stores, setStores] = useState<ClientStore[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { getIdToken, profile } = useAuth();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"all" | ClientStoreStatus>("all");
   const [createOpen, setCreateOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pendingStoreId, setPendingStoreId] = useState<string | null>(null);
-  const [stripeReady, setStripeReady] = useState(false);
-
-  const load = useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
+  const tenantId = profile?.type === "staff" ? profile.tenant.id : null;
+  const {
+    data: storeList,
+    loading,
+    error,
+    refresh: load,
+  } = useCachedResource({
+    key: `client-stores:${tenantId ?? "none"}:${status}:${search.trim()}`,
+    enabled: Boolean(tenantId),
+    fetcher: async () => {
+      const token = await getIdToken();
+      if (!token) throw new Error("Not signed in");
       const [res, payments] = await Promise.all([
         listClientStores(token, {
           status: status === "all" ? undefined : status,
@@ -143,21 +145,17 @@ export function StoresListView() {
         }),
         fetchPaymentIntegrations(token).catch(() => null),
       ]);
-      setStores(res.stores);
       const stripe = payments?.integrations?.find(
         (entry) => entry.provider === "stripe"
       );
-      setStripeReady(isStripeConnected(stripe));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load stores");
-    } finally {
-      setLoading(false);
-    }
-  }, [getIdToken, search, status]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+      return {
+        stores: res.stores,
+        stripeReady: isStripeConnected(stripe),
+      };
+    },
+  });
+  const stores = storeList?.stores ?? [];
+  const stripeReady = storeList?.stripeReady ?? false;
 
   // Navigate after the create dialog has fully closed — otherwise the dialog
   // teardown can cancel the App Router transition and leave an empty list.
@@ -468,7 +466,7 @@ export function StoresListView() {
         onOpenChange={setCreateOpen}
         onCreated={(store) => {
           if (!store?.id) {
-            void load();
+            void load().catch(() => undefined);
             setCreateOpen(false);
             return;
           }

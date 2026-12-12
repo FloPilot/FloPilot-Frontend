@@ -599,8 +599,7 @@ export function ShopDashboard() {
           </div>
         )}
 
-        {shopDataLoading ||
-        (!shopDataError && activeOrders.length === 0 && !dashboardStats) ? (
+        {shopDataLoading && !dashboardStats ? (
           <AppLoadingScreen label="Loading shop data…" />
         ) : (
           <>
