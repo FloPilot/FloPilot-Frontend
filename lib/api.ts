@@ -325,6 +325,7 @@ export async function updateTenantSettings(
     branding?: Partial<ShopSettings["branding"]>;
     onboarding?: Partial<ShopSettings["onboarding"]>;
     pricingMatrix?: Partial<ShopSettings["pricingMatrix"]>;
+    shareEmail?: Partial<ShopSettings["shareEmail"]>;
   }
 ) {
   return callApi<{ settings: ShopSettings }>("updateTenantSettings", {
@@ -3259,6 +3260,8 @@ export async function emailClientStoreRequestReminder(
   });
 }
 
+export type ClientStoreShareBrandingLogo = "shop" | "store" | "none";
+
 export type ClientStoreShareEmailPreview = {
   html: string;
   text: string;
@@ -3271,6 +3274,10 @@ export type ClientStoreShareEmailPreview = {
   storeName: string;
   shopName: string;
   mode: string;
+  brandingLogo?: ClientStoreShareBrandingLogo;
+  accentColor?: string;
+  shopLogoUrl?: string | null;
+  storeLogoUrl?: string | null;
 };
 
 export async function previewClientStoreShareEmail(
@@ -3280,6 +3287,7 @@ export async function previewClientStoreShareEmail(
     subject?: string;
     message?: string;
     recipientName?: string;
+    brandingLogo?: ClientStoreShareBrandingLogo;
   }
 ) {
   return callApi<ClientStoreShareEmailPreview>("previewClientStoreShareEmail", {
@@ -3297,6 +3305,7 @@ export async function emailClientStoreShare(
     subject?: string;
     message: string;
     kind?: "share" | "reminder";
+    brandingLogo?: ClientStoreShareBrandingLogo;
   }
 ) {
   return callApi<{
@@ -3312,6 +3321,8 @@ export async function emailClientStoreShare(
     }[];
     reminder: import("@/lib/client-stores").ClientStoreReminder | null;
     reminders: import("@/lib/client-stores").ClientStoreReminder[];
+    shareRecipients?: import("@/lib/client-stores").ClientStoreShareRecipient[];
+    customerContactsAdded?: number;
   }>("emailClientStoreShare", {
     method: "POST",
     token,

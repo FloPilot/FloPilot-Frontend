@@ -32,6 +32,7 @@ import type {
   TaskStatus,
 } from "@/types";
 import { type NewCustomerInput } from "@/lib/customers";
+import { syncCustomerArtwork } from "@/lib/customer-artwork";
 import { loadOrderRequestsListCached } from "@/lib/order-requests-cache";
 import {
   addJobRunNote as apiAddJobRunNote,
@@ -970,10 +971,28 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
       if (!token) throw new Error("Not signed in");
 
       const { customer } = await apiCreateCustomer(token, input);
+      let saved = customer;
+      if (input.website?.trim() || input.brandKit) {
+        try {
+          const updated = await apiUpdateCustomer(token, customer.id, {
+            ...(input.website?.trim() ? { website: input.website.trim() } : {}),
+            ...(input.brandKit ? { brandKit: input.brandKit } : {}),
+          });
+          saved = updated.customer;
+        } catch {
+          // Logo and accent are already on the new customer. The website and
+          // kit are attached when the account update is accepted.
+        }
+      }
+      try {
+        await syncCustomerArtwork(token, saved);
+      } catch {
+        // The account is saved. Artwork can be filed from the customer page.
+      }
       setCustomers((prev) =>
-        [...prev, customer].sort((a, b) => a.company.localeCompare(b.company))
+        [...prev, saved].sort((a, b) => a.company.localeCompare(b.company))
       );
-      return customer;
+      return saved;
     },
     [getIdToken]
   );
@@ -994,6 +1013,13 @@ export function ScheduleProvider({ children }: { children: ReactNode }) {
           .sort((a, b) => a.company.localeCompare(b.company))
       );
       if (ordersUpdated > 0) await refreshShopData();
+      if (updates.logoUrl !== undefined || updates.brandKit !== undefined) {
+        try {
+          await syncCustomerArtwork(token, customer);
+        } catch {
+          // Profile changes are saved. Artwork can be filed from the customer page.
+        }
+      }
       return customer;
     },
     [getIdToken, refreshShopData]

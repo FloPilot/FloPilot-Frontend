@@ -27,13 +27,24 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useSchedule } from "@/components/providers/schedule-provider";
+import { useShopSettings } from "@/components/providers/shop-settings-provider";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   emailClientStoreShare,
   previewClientStoreShareEmail,
+  updateClientStore,
+  type ClientStoreShareBrandingLogo,
 } from "@/lib/api";
 import {
   clientStoreShareCtaHint,
@@ -42,12 +53,18 @@ import {
 } from "@/lib/client-store-share";
 import { buildClientStoreRequesters } from "@/lib/client-store-requests";
 import {
+  createCustomerContactId,
+  MAX_CUSTOMER_CONTACTS,
+  sortCustomerContacts,
+} from "@/lib/customer-contacts";
+import {
   clientStoreStatusLabel,
   isClientStoreRequestMode,
   isClientStoreSaleMode,
   type ClientStore,
   type ClientStoreReminder,
   type ClientStoreShareDelivery,
+  type ClientStoreShareRecipient,
   type ClientStoreSubmission,
 } from "@/lib/client-stores";
 import {
@@ -55,6 +72,10 @@ import {
   dashboardControlClass,
   dashboardPrimaryButtonClass,
 } from "@/lib/dashboard-styles";
+import {
+  SHARE_EMAIL_SIGNATURE_MAX,
+  defaultShareEmailSignatureDraft,
+} from "@/lib/shop-settings";
 import { cn } from "@/lib/utils";
 
 type Recipient = {
@@ -132,12 +153,23 @@ function shareDeliveries(row: ClientStoreReminder): ClientStoreShareDelivery[] {
   }));
 }
 
+function recipientNameFromEmail(email: string): string {
+  const local = email.split("@")[0] || "Contact";
+  return (
+    local
+      .replace(/[._+-]+/g, " ")
+      .replace(/\b\w/g, (char) => char.toUpperCase())
+      .trim() || "Contact"
+  );
+}
+
 export function StoreSharePanel({
   store,
   shareUrl,
   submissions = [],
   checklist,
   onRemindersUpdated,
+  onStoreUpdated,
   onCopyLink,
   copied,
   onPublish,
@@ -150,6 +182,7 @@ export function StoreSharePanel({
   submissions?: ClientStoreSubmission[];
   checklist?: ReactNode;
   onRemindersUpdated?: (reminders: ClientStoreReminder[]) => void;
+  onStoreUpdated?: (store: ClientStore) => void;
   onCopyLink: () => void;
   copied: boolean;
   onPublish?: () => void;
@@ -158,13 +191,17 @@ export function StoreSharePanel({
   onConnectStripe?: () => void;
 }) {
   const { getIdToken, profile } = useAuth();
-  const { customers } = useSchedule();
+  const { customers, updateCustomer, refreshShopData } = useSchedule();
+  const { settings, isAdmin, updateSettings } = useShopSettings();
   const senderName =
     profile?.type === "staff" ? profile.user.name?.trim() || "" : "";
   const shopName =
-    profile?.type === "staff" || profile?.type === "portal"
+    settings.shopName ||
+    (profile?.type === "staff" || profile?.type === "portal"
       ? profile.tenant.name || ""
-      : "";
+      : "");
+  const shareEmailConfigured = settings.shareEmail.configured === true;
+  const savedSignature = settings.shareEmail.signature || "";
 
   const isSaleMode = isClientStoreSaleMode(store);
   const isRequestMode = isClientStoreRequestMode(store);
@@ -175,10 +212,15 @@ export function StoreSharePanel({
     [isRequestMode, submissions]
   );
 
+  const linkedCustomer = useMemo(
+    () => (customers || []).find((row) => row.id === store.customerId),
+    [customers, store.customerId]
+  );
+
   const baseRecipients = useMemo<Recipient[]>(() => {
     const list: Recipient[] = [];
     const seen = new Set<string>();
-    const customer = (customers || []).find((row) => row.id === store.customerId);
+    const customer = linkedCustomer;
 
     const push = (emailRaw: string, name?: string, hint?: string) => {
       const email = emailRaw.trim().toLowerCase();
@@ -224,14 +266,44 @@ export function StoreSharePanel({
 
     return list;
   }, [
-    customers,
+    linkedCustomer,
     requesters,
     store.company,
-    store.customerId,
     store.customerName,
   ]);
 
-  const [extraRecipients, setExtraRecipients] = useState<Recipient[]>([]);
+  const baseEmailSet = useMemo(
+    () => new Set(baseRecipients.map((row) => row.email)),
+    [baseRecipients]
+  );
+
+  const hydrateExtras = useCallback(
+    (rows?: ClientStoreShareRecipient[] | null): Recipient[] => {
+      const list: Recipient[] = [];
+      const seen = new Set<string>();
+      for (const row of rows || []) {
+        const email = String(row.email || "")
+          .trim()
+          .toLowerCase();
+        if (!EMAIL_RE.test(email) || seen.has(email) || baseEmailSet.has(email)) {
+          continue;
+        }
+        seen.add(email);
+        list.push({
+          id: email,
+          email,
+          name: row.name || undefined,
+          hint: "Saved on this share list",
+        });
+      }
+      return list;
+    },
+    [baseEmailSet]
+  );
+
+  const [extraRecipients, setExtraRecipients] = useState<Recipient[]>(() =>
+    hydrateExtras(store.shareRecipients)
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [addDraft, setAddDraft] = useState("");
   const [subject, setSubject] = useState("");
@@ -253,8 +325,20 @@ export function StoreSharePanel({
     null
   );
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [brandingLogo, setBrandingLogo] =
+    useState<ClientStoreShareBrandingLogo>("shop");
+  const [shopLogoUrl, setShopLogoUrl] = useState<string | null>(null);
+  const [storeLogoUrl, setStoreLogoUrl] = useState<string | null>(
+    store.logoUrl || null
+  );
+  const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [signatureDraft, setSignatureDraft] = useState("");
+  const [signatureSaving, setSignatureSaving] = useState(false);
+  const [signatureError, setSignatureError] = useState<string | null>(null);
+  const [persistingRecipients, setPersistingRecipients] = useState(false);
   const previewRequestId = useRef(0);
   const composeRef = useRef<HTMLDivElement | null>(null);
+  const signaturePromptedRef = useRef(false);
   const history = store.reminders || [];
 
   const reuseAsDraft = (row: ClientStoreReminder) => {
@@ -268,6 +352,13 @@ export function StoreSharePanel({
     setError(null);
     if (nextSubject) setSubject(nextSubject);
     if (nextMessage) setMessage(nextMessage);
+    if (
+      row.brandingLogo === "shop" ||
+      row.brandingLogo === "store" ||
+      row.brandingLogo === "none"
+    ) {
+      setBrandingLogo(row.brandingLogo);
+    }
     // Clear recipients so they can pick who gets this round.
     setSelected(new Set());
     setDraftNotice(
@@ -277,11 +368,25 @@ export function StoreSharePanel({
     composeRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const allRecipients = useMemo(
-    () => [...baseRecipients, ...extraRecipients],
-    [baseRecipients, extraRecipients]
-  );
+  // Prefer customer/base rows over saved share-list rows when the same email
+  // appears in both (e.g. account email also saved on the store share list).
+  const allRecipients = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Recipient[] = [];
+    for (const row of [...baseRecipients, ...extraRecipients]) {
+      if (seen.has(row.email)) continue;
+      seen.add(row.email);
+      list.push(row);
+    }
+    return list;
+  }, [baseRecipients, extraRecipients]);
   const chosen = allRecipients.filter((row) => selected.has(row.email));
+
+  // Keep local extras clear of anyone already covered by base contacts.
+  const removableExtras = useMemo(
+    () => extraRecipients.filter((row) => !baseEmailSet.has(row.email)),
+    [baseEmailSet, extraRecipients]
+  );
 
   const recipientName = useMemo(() => {
     const names = chosen
@@ -299,11 +404,13 @@ export function StoreSharePanel({
 
   // Seed defaults + select customer email when store changes / panel mounts
   useEffect(() => {
-    setExtraRecipients([]);
+    setExtraRecipients(hydrateExtras(store.shareRecipients));
     setAddDraft("");
     setError(null);
     setResult(null);
     setDefaultsLoaded(false);
+    setBrandingLogo("shop");
+    setStoreLogoUrl(store.logoUrl || null);
     setSelected(new Set(baseRecipients.slice(0, 1).map((row) => row.email)));
     setSubject(
       defaultClientStoreShareSubject({
@@ -320,16 +427,200 @@ export function StoreSharePanel({
         shopName,
         storeName: store.name,
         company: store.company || store.customerName,
+        signature: savedSignature,
+        signatureConfigured: shareEmailConfigured,
       })
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.id, store.mode]);
+
+  // Keep saved share-list people visible when contacts sync in later,
+  // and drop any email that already appears as a customer/base contact.
+  useEffect(() => {
+    setExtraRecipients((prev) => {
+      const fromStore = hydrateExtras(store.shareRecipients);
+      const fromStoreEmails = new Set(fromStore.map((row) => row.email));
+      const keptLocal = prev.filter(
+        (row) => !baseEmailSet.has(row.email) && !fromStoreEmails.has(row.email)
+      );
+      return [...fromStore, ...keptLocal];
+    });
+  }, [baseEmailSet, hydrateExtras, store.shareRecipients]);
+
+  useEffect(() => {
+    if (!isAdmin || shareEmailConfigured || signaturePromptedRef.current) return;
+    signaturePromptedRef.current = true;
+    setSignatureDraft(
+      savedSignature ||
+        defaultShareEmailSignatureDraft({ senderName, shopName })
+    );
+    setSignatureError(null);
+    setSignatureModalOpen(true);
+  }, [
+    isAdmin,
+    savedSignature,
+    senderName,
+    shareEmailConfigured,
+    shopName,
+  ]);
+
+  const applySignatureToMessage = useCallback(
+    (nextSignature: string, configured: boolean) => {
+      setMessage((current) => {
+        const rebuilt = defaultClientStoreShareMessage({
+          mode: store.mode,
+          senderName,
+          shopName,
+          storeName: store.name,
+          company: store.company || store.customerName,
+          signature: nextSignature,
+          signatureConfigured: configured,
+        });
+        // If they haven't customized the body yet, fully replace with the new default.
+        const previousDefault = defaultClientStoreShareMessage({
+          mode: store.mode,
+          senderName,
+          shopName,
+          storeName: store.name,
+          company: store.company || store.customerName,
+          signature: savedSignature,
+          signatureConfigured: shareEmailConfigured,
+        });
+        if (!current.trim() || current.trim() === previousDefault.trim()) {
+          return rebuilt;
+        }
+        // Otherwise just swap the Thanks block when present.
+        if (/\nThanks,\n[\s\S]*$/i.test(current)) {
+          const sign = configured
+            ? nextSignature.trim()
+            : defaultShareEmailSignatureDraft({ senderName, shopName });
+          return current.replace(
+            /\nThanks,\n[\s\S]*$/i,
+            sign ? `\nThanks,\n${sign}` : "\nThanks!"
+          );
+        }
+        return current;
+      });
+    },
+    [
+      savedSignature,
+      senderName,
+      shareEmailConfigured,
+      shopName,
+      store.company,
+      store.customerName,
+      store.mode,
+      store.name,
+    ]
+  );
+
+  const saveSignatureSettings = async (opts: {
+    signature: string;
+    skipCustom?: boolean;
+  }) => {
+    setSignatureSaving(true);
+    setSignatureError(null);
+    try {
+      const signature = opts.skipCustom
+        ? defaultShareEmailSignatureDraft({ senderName, shopName })
+        : opts.signature.replace(/\r\n/g, "\n").trim().slice(0, SHARE_EMAIL_SIGNATURE_MAX);
+      await updateSettings({
+        shareEmail: {
+          signature,
+          configured: true,
+        },
+      });
+      applySignatureToMessage(signature, true);
+      setSignatureModalOpen(false);
+      setDraftNotice(
+        opts.skipCustom
+          ? "Using your name and shop for the email sign-off. Change it anytime in Settings."
+          : "Email signature saved — new share emails will use it."
+      );
+      window.setTimeout(() => setDraftNotice(null), 5000);
+    } catch (err) {
+      setSignatureError(
+        err instanceof Error ? err.message : "Could not save signature."
+      );
+    } finally {
+      setSignatureSaving(false);
+    }
+  };
+
+  const persistShareRecipients = useCallback(
+    async (nextExtras: Recipient[]) => {
+      const token = await getIdToken();
+      if (!token) throw new Error("Not signed in.");
+      const payload: ClientStoreShareRecipient[] = nextExtras.map((row) => ({
+        email: row.email,
+        ...(row.name ? { name: row.name } : {}),
+        addedAt: new Date().toISOString(),
+      }));
+      // Preserve previously saved timestamps when possible.
+      const previous = new Map(
+        (store.shareRecipients || []).map((row) => [row.email, row])
+      );
+      const merged = payload.map((row) => ({
+        ...row,
+        addedAt: previous.get(row.email)?.addedAt || row.addedAt,
+        name: row.name || previous.get(row.email)?.name,
+      }));
+      const res = await updateClientStore(token, store.id, {
+        shareRecipients: merged,
+      });
+      onStoreUpdated?.(res.store);
+      return res.store;
+    },
+    [getIdToken, onStoreUpdated, store.id, store.shareRecipients]
+  );
+
+  const saveAsCustomerContacts = useCallback(
+    async (rows: Recipient[]) => {
+      if (!linkedCustomer || rows.length === 0) return 0;
+      const accountEmail = linkedCustomer.email?.trim().toLowerCase() || "";
+      const known = new Set<string>();
+      if (accountEmail) known.add(accountEmail);
+      for (const contact of linkedCustomer.contacts || []) {
+        const email = contact.email?.trim().toLowerCase();
+        if (email) known.add(email);
+      }
+      const additions = [];
+      for (const row of rows) {
+        if (known.has(row.email)) continue;
+        if (
+          (linkedCustomer.contacts?.length || 0) + additions.length >=
+          MAX_CUSTOMER_CONTACTS
+        ) {
+          break;
+        }
+        const now = new Date().toISOString();
+        additions.push({
+          id: createCustomerContactId(),
+          name: row.name?.trim() || recipientNameFromEmail(row.email),
+          email: row.email,
+          createdAt: now,
+          updatedAt: now,
+        });
+        known.add(row.email);
+      }
+      if (additions.length === 0) return 0;
+      await updateCustomer(linkedCustomer.id, {
+        contacts: sortCustomerContacts([
+          ...(linkedCustomer.contacts || []),
+          ...additions,
+        ]),
+      });
+      return additions.length;
+    },
+    [linkedCustomer, updateCustomer]
+  );
 
   const loadPreview = useCallback(
     async (opts?: {
       subject?: string;
       message?: string;
       recipientName?: string;
+      brandingLogo?: ClientStoreShareBrandingLogo;
     }) => {
       if (!published) {
         setPreviewStatus("idle");
@@ -346,10 +637,15 @@ export function StoreSharePanel({
           subject: opts?.subject,
           message: opts?.message,
           recipientName: opts?.recipientName,
+          brandingLogo: opts?.brandingLogo ?? brandingLogo,
         });
         if (requestId !== previewRequestId.current) return res;
         setPreviewHtml(res.html);
         setPreviewStatus("ready");
+        if (res.shopLogoUrl !== undefined) setShopLogoUrl(res.shopLogoUrl);
+        if (res.storeLogoUrl !== undefined) {
+          setStoreLogoUrl(res.storeLogoUrl || store.logoUrl || null);
+        }
         return res;
       } catch (err) {
         if (requestId !== previewRequestId.current) return null;
@@ -360,7 +656,7 @@ export function StoreSharePanel({
         return null;
       }
     },
-    [getIdToken, published, store.id]
+    [brandingLogo, getIdToken, published, store.id, store.logoUrl]
   );
 
   useEffect(() => {
@@ -393,13 +689,14 @@ export function StoreSharePanel({
   useEffect(() => {
     if (!defaultsLoaded || !published) return;
     const timer = window.setTimeout(() => {
-      void loadPreview({ subject, message, recipientName });
+      void loadPreview({ subject, message, recipientName, brandingLogo });
     }, 400);
     return () => window.clearTimeout(timer);
   }, [
     subject,
     message,
     recipientName,
+    brandingLogo,
     defaultsLoaded,
     published,
     loadPreview,
@@ -418,14 +715,19 @@ export function StoreSharePanel({
     }
     const known = new Set(allRecipients.map((row) => row.email));
     const fresh = parts.filter((part) => !known.has(part));
-    setExtraRecipients((prev) => [
-      ...prev,
-      ...fresh.map((email) => ({
-        id: email,
-        email,
-        hint: "Added by you",
-      })),
-    ]);
+    const nextExtras =
+      fresh.length === 0
+        ? extraRecipients
+        : [
+            ...extraRecipients,
+            ...fresh.map((email) => ({
+              id: email,
+              email,
+              name: recipientNameFromEmail(email),
+              hint: "Saved on this share list",
+            })),
+          ];
+    setExtraRecipients(nextExtras);
     setSelected((prev) => {
       const next = new Set(prev);
       for (const email of parts) next.add(email);
@@ -433,6 +735,62 @@ export function StoreSharePanel({
     });
     setAddDraft("");
     setError(null);
+
+    if (fresh.length === 0) return;
+    void (async () => {
+      setPersistingRecipients(true);
+      try {
+        await persistShareRecipients(nextExtras);
+        const addedContacts = await saveAsCustomerContacts(
+          fresh.map((email) => ({
+            id: email,
+            email,
+            name: recipientNameFromEmail(email),
+            hint: "Saved on this share list",
+          }))
+        );
+        setDraftNotice(
+          addedContacts > 0
+            ? `Saved ${fresh.length} on this share list and added ${addedContacts} to ${
+                linkedCustomer?.company || "the customer"
+              }’s contacts.`
+            : `Saved ${fresh.length} on this share list for easy resends.`
+        );
+        window.setTimeout(() => setDraftNotice(null), 5000);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not save those recipients."
+        );
+      } finally {
+        setPersistingRecipients(false);
+      }
+    })();
+  };
+
+  const removeExtraRecipient = (email: string) => {
+    const nextExtras = extraRecipients.filter((row) => row.email !== email);
+    setExtraRecipients(nextExtras);
+    setSelected((prev) => {
+      const next = new Set(prev);
+      next.delete(email);
+      return next;
+    });
+    void (async () => {
+      setPersistingRecipients(true);
+      try {
+        await persistShareRecipients(nextExtras);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not update the share list."
+        );
+      } finally {
+        setPersistingRecipients(false);
+      }
+    })();
   };
 
   const toggle = (email: string) => {
@@ -459,9 +817,25 @@ export function StoreSharePanel({
         subject: subject.trim() || undefined,
         message: message.trim(),
         kind: isRequestMode ? "reminder" : "share",
+        brandingLogo,
       });
       setResult({ sent: res.sent, failed: res.failed, devMode: res.devMode });
       onRemindersUpdated?.(res.reminders || []);
+      if (res.shareRecipients) {
+        onStoreUpdated?.({
+          ...store,
+          shareRecipients: res.shareRecipients,
+          reminders: res.reminders || store.reminders,
+        });
+        setExtraRecipients(hydrateExtras(res.shareRecipients));
+      }
+      if ((res.customerContactsAdded || 0) > 0) {
+        try {
+          await refreshShopData();
+        } catch {
+          // Send already succeeded; contact refresh is best-effort.
+        }
+      }
       if (res.reminder?.id) setExpandedHistoryId(res.reminder.id);
       if (res.sent === 0) {
         setError(
@@ -478,6 +852,80 @@ export function StoreSharePanel({
 
   return (
     <div className="space-y-4">
+      <Dialog
+        open={signatureModalOpen}
+        onOpenChange={(open) => {
+          if (signatureSaving) return;
+          setSignatureModalOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg" showCloseButton={!signatureSaving}>
+          <DialogHeader>
+            <DialogTitle>Set your email signature</DialogTitle>
+            <DialogDescription>
+              First time emailing a store link? Add the sign-off your customers
+              should see under “Thanks,” — name, shop, phone, whatever you
+              usually use.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="share-signature-modal">Signature</Label>
+            <Textarea
+              id="share-signature-modal"
+              value={signatureDraft}
+              onChange={(e) =>
+                setSignatureDraft(
+                  e.target.value.slice(0, SHARE_EMAIL_SIGNATURE_MAX)
+                )
+              }
+              rows={4}
+              placeholder={"Alex Rivera\nPlus One Promo"}
+              className="font-mono text-[13px] leading-relaxed"
+              disabled={signatureSaving}
+            />
+            <p className="text-[12px] text-[#8a8a8a]">
+              {signatureDraft.length}/{SHARE_EMAIL_SIGNATURE_MAX} characters ·
+              editable later under Settings → Company information.
+            </p>
+            {signatureError ? (
+              <p className="text-[12px] text-[#d72c0d]">{signatureError}</p>
+            ) : null}
+          </div>
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={signatureSaving}
+              onClick={() =>
+                void saveSignatureSettings({
+                  signature: signatureDraft,
+                  skipCustom: true,
+                })
+              }
+            >
+              Use my name for now
+            </Button>
+            <Button
+              type="button"
+              className={dashboardPrimaryButtonClass}
+              disabled={signatureSaving || !signatureDraft.trim()}
+              onClick={() =>
+                void saveSignatureSettings({ signature: signatureDraft })
+              }
+            >
+              {signatureSaving ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Saving…
+                </>
+              ) : (
+                "Save signature"
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <div className={cn(dashboardCardClass, "space-y-4 p-4 sm:p-5")}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -585,12 +1033,34 @@ export function StoreSharePanel({
               <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[#616161]">
                 Pick the customer contact or add emails, customize the message,
                 and preview exactly what they’ll see — same flow as proofs and
-                orders.
+                orders. Extra emails stay on this share list and get saved as
+                customer contacts.
               </p>
               {draftNotice ? (
                 <p className="mt-2 rounded-lg border border-[#c9daf0] bg-[#f4f7fd] px-3 py-2 text-[12px] text-[#1d4f91]">
                   {draftNotice}
                 </p>
+              ) : null}
+              {isAdmin ? (
+                <button
+                  type="button"
+                  className="mt-2 text-[12px] font-medium text-[#2c6ecb] hover:underline"
+                  onClick={() => {
+                    setSignatureDraft(
+                      savedSignature ||
+                        defaultShareEmailSignatureDraft({
+                          senderName,
+                          shopName,
+                        })
+                    );
+                    setSignatureError(null);
+                    setSignatureModalOpen(true);
+                  }}
+                >
+                  {shareEmailConfigured
+                    ? "Edit email signature"
+                    : "Set email signature"}
+                </button>
               ) : null}
             </div>
             {store.reminders?.[0] ? (
@@ -666,23 +1136,17 @@ export function StoreSharePanel({
                                   {row.hint}
                                 </span>
                               </span>
-                              {extraRecipients.some(
+                              {removableExtras.some(
                                 (x) => x.email === row.email
                               ) ? (
                                 <button
                                   type="button"
                                   aria-label={`Remove ${row.email}`}
-                                  className="rounded p-1 text-[#8a8a8a] hover:bg-[#f1f1f1] hover:text-[#303030]"
+                                  disabled={persistingRecipients}
+                                  className="rounded p-1 text-[#8a8a8a] hover:bg-[#f1f1f1] hover:text-[#303030] disabled:opacity-50"
                                   onClick={(event) => {
                                     event.preventDefault();
-                                    setExtraRecipients((prev) =>
-                                      prev.filter((x) => x.email !== row.email)
-                                    );
-                                    setSelected((prev) => {
-                                      const next = new Set(prev);
-                                      next.delete(row.email);
-                                      return next;
-                                    });
+                                    removeExtraRecipient(row.email);
                                   }}
                                 >
                                   <X className="size-3.5" />
@@ -722,6 +1186,83 @@ export function StoreSharePanel({
 
               <div className="flex min-h-0 flex-col bg-[#f6f6f7]">
                 <div className="shrink-0 space-y-3 border-b border-[#ebebeb] bg-white px-4 py-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-[11px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
+                      Header logo
+                    </Label>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          {
+                            id: "shop" as const,
+                            label: shopName || "Your shop",
+                            hint: "Best for cold outreach",
+                            logo: shopLogoUrl,
+                          },
+                          {
+                            id: "store" as const,
+                            label: store.name || "Store",
+                            hint: "Client / store logo",
+                            logo: storeLogoUrl || store.logoUrl || null,
+                          },
+                          {
+                            id: "none" as const,
+                            label: "No logo",
+                            hint: "Text header only",
+                            logo: null,
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = brandingLogo === opt.id;
+                        const missing =
+                          (opt.id === "shop" && !shopLogoUrl) ||
+                          (opt.id === "store" &&
+                            !(storeLogoUrl || store.logoUrl));
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setBrandingLogo(opt.id)}
+                            className={cn(
+                              "flex min-w-[7.5rem] flex-1 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                              active
+                                ? "border-[#121a2e] bg-[#f4f5f7] ring-1 ring-[#121a2e]/15"
+                                : "border-[#e3e3e3] bg-white hover:border-[#cfcfcf]"
+                            )}
+                          >
+                            <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[#ebebeb] bg-white">
+                              {opt.logo ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={opt.logo}
+                                  alt=""
+                                  className="max-h-7 max-w-7 object-contain"
+                                />
+                              ) : (
+                                <span className="text-[10px] font-medium text-[#b0b0b0]">
+                                  {opt.id === "none" ? "—" : "?"}
+                                </span>
+                              )}
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block truncate text-[12px] font-medium text-[#121a2e]">
+                                {opt.label}
+                              </span>
+                              <span className="block truncate text-[10px] text-[#8a8a8a]">
+                                {missing ? "No logo uploaded" : opt.hint}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {brandingLogo === "shop" && !shopLogoUrl ? (
+                      <p className="text-[11px] text-[#8a8a8a]">
+                        Add your shop logo under Settings → Branding so cold
+                        emails look like they’re from {shopName || "you"}.
+                      </p>
+                    ) : null}
+                  </div>
                   <div className="space-y-1.5">
                     <Label className="text-[11px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
                       Subject

@@ -368,6 +368,14 @@ export type ClientStore = {
   voteSummary?: ClientStoreVoteSummaryRow[];
   /** Recent "time for a new order?" emails (order request stores). */
   reminders?: ClientStoreReminder[];
+  /** Extra emails saved on this store’s Share list for easy resends. */
+  shareRecipients?: ClientStoreShareRecipient[];
+};
+
+export type ClientStoreShareRecipient = {
+  email: string;
+  name?: string;
+  addedAt?: string;
 };
 
 export type ClientStoreShareDeliveryStatus =
@@ -407,6 +415,8 @@ export type ClientStoreReminder = {
   /** Full message body for reuse-as-draft. */
   message?: string;
   messagePreview?: string;
+  /** Which logo was used on this send. */
+  brandingLogo?: "shop" | "store" | "none" | string;
   /** "share" for Share-tab emails; "reminder" for request nudges. */
   kind?: "share" | "reminder" | string;
   recipientCount: number;

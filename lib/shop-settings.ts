@@ -288,6 +288,13 @@ export type ShopPricingRateSheet = {
   updatedAt?: string;
 };
 
+export type ShopShareEmailSettings = {
+  /** Sign-off block applied under “Thanks,” on share emails. */
+  signature: string;
+  /** Once true, Share stops prompting for a first-time signature setup. */
+  configured: boolean;
+};
+
 export type ShopSettings = {
   shopName: string;
   email: string;
@@ -318,6 +325,8 @@ export type ShopSettings = {
   productionDefaults: ShopProductionDefaults;
   warehouses: ShopWarehouse[];
   onboarding: ShopOnboarding;
+  /** Default sign-off for client-store share emails. */
+  shareEmail: ShopShareEmailSettings;
 };
 
 export const SHOP_MODULE_KEYS: ShopModuleKey[] = [
@@ -345,6 +354,33 @@ export const DEFAULT_SHOP_MODULES: ShopModules = {
 export const DEFAULT_SHOP_ONBOARDING: ShopOnboarding = {
   setupCompleted: false,
 };
+
+export const SHARE_EMAIL_SIGNATURE_MAX = 500;
+
+export const DEFAULT_SHARE_EMAIL: ShopShareEmailSettings = {
+  signature: "",
+  configured: false,
+};
+
+export function normalizeShareEmailSettings(
+  raw?: Partial<ShopShareEmailSettings> | null
+): ShopShareEmailSettings {
+  const input = raw && typeof raw === "object" ? raw : {};
+  return {
+    signature:
+      typeof input.signature === "string"
+        ? input.signature.replace(/\r\n/g, "\n").trim().slice(0, SHARE_EMAIL_SIGNATURE_MAX)
+        : DEFAULT_SHARE_EMAIL.signature,
+    configured: input.configured === true,
+  };
+}
+
+export function defaultShareEmailSignatureDraft(input: {
+  senderName?: string;
+  shopName?: string;
+}): string {
+  return [input.senderName, input.shopName].filter(Boolean).join("\n");
+}
 
 export const DEFAULT_COMPANY_ADDRESS: CompanyAddress = {
   line1: "",
@@ -471,6 +507,7 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   productionDefaults: { ...DEFAULT_PRODUCTION_DEFAULTS },
   warehouses: [],
   onboarding: { ...DEFAULT_SHOP_ONBOARDING },
+  shareEmail: { ...DEFAULT_SHARE_EMAIL },
 };
 
 export const SHOP_CURRENCY_OPTIONS = [
@@ -2199,6 +2236,7 @@ export function normalizeShopSettings(raw?: Partial<ShopSettings> | null): ShopS
             phone: typeof input.phone === "string" ? input.phone : "",
             branding: normalizeTenantBranding(input.branding),
           }),
+    shareEmail: normalizeShareEmailSettings(input.shareEmail),
   };
 }
 

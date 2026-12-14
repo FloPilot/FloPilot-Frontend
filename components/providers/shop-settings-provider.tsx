@@ -32,6 +32,7 @@ type ShopSettingsContextValue = {
       onboarding?: Partial<ShopSettings["onboarding"]>;
       productionDefaults?: Partial<ShopSettings["productionDefaults"]>;
       pricingMatrix?: Partial<ShopSettings["pricingMatrix"]>;
+      shareEmail?: Partial<ShopSettings["shareEmail"]>;
     }
   ) => Promise<ShopSettings>;
 };
@@ -101,6 +102,7 @@ export function ShopSettingsProvider({ children }: { children: ReactNode }) {
         onboarding?: Partial<ShopSettings["onboarding"]>;
         productionDefaults?: Partial<ShopSettings["productionDefaults"]>;
         pricingMatrix?: Partial<ShopSettings["pricingMatrix"]>;
+        shareEmail?: Partial<ShopSettings["shareEmail"]>;
       }
     ) => {
       const token = await getIdToken();

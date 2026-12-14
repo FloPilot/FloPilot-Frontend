@@ -2261,6 +2261,8 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
             }}
             onDirtyChange={setProductDirty}
             onDraftChange={rememberProductDraft}
+            customerId={store.customerId}
+            customerLabel={store.company || store.customerName || null}
             onSavingChange={setProductSaving}
             onBindUnsavedActions={(actions) => {
               productActionsRef.current = actions;
@@ -2798,6 +2800,7 @@ export function StoreEditorView({ storeId }: { storeId: string }) {
           onRemindersUpdated={(reminders) =>
             setStore((prev) => (prev ? { ...prev, reminders } : prev))
           }
+          onStoreUpdated={(next) => setStore(next)}
           checklist={
             <div className={cn(dashboardCardClass, "p-4 sm:p-5")}>
               <p className="text-[13px] font-semibold text-[#303030]">

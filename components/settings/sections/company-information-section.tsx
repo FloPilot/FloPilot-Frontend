@@ -35,10 +35,13 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  SHARE_EMAIL_SIGNATURE_MAX,
   SHOP_CURRENCY_OPTIONS,
+  defaultShareEmailSignatureDraft,
   type CompanyAddress,
 } from "@/lib/shop-settings";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/providers/auth-provider";
 
 type CompanyDraft = {
   shopName: string;
@@ -78,7 +81,12 @@ function InfoValue({
 
 export function CompanyInformationSection() {
   const { settings, isAdmin, updateSettings } = useShopSettings();
+  const { profile: authProfile } = useAuth();
   const profile = settings.companyProfile;
+  const senderName =
+    authProfile?.type === "staff"
+      ? authProfile.user.name?.trim() || ""
+      : "";
 
   const initial: CompanyDraft = {
     shopName: settings.shopName,
@@ -96,6 +104,25 @@ export function CompanyInformationSection() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const signatureInitial = {
+    signature:
+      settings.shareEmail.signature ||
+      defaultShareEmailSignatureDraft({
+        senderName,
+        shopName: settings.shopName,
+      }),
+  };
+  const {
+    draft: signatureDraft,
+    setDraft: setSignatureDraft,
+    dirty: signatureDirty,
+    discard: discardSignature,
+  } = useSectionDraft(signatureInitial);
+  const [signatureEditing, setSignatureEditing] = useState(false);
+  const [signatureSaving, setSignatureSaving] = useState(false);
+  const [signatureSaved, setSignatureSaved] = useState(false);
+  const [signatureError, setSignatureError] = useState<string | null>(null);
 
   const addressLines = formatAddress(profile.address);
 
@@ -141,6 +168,46 @@ export function CompanyInformationSection() {
     id: "settings-company",
   });
 
+  const handleSignatureSave = async () => {
+    setSignatureSaving(true);
+    setSignatureError(null);
+    setSignatureSaved(false);
+    try {
+      await updateSettings({
+        shareEmail: {
+          signature: signatureDraft.signature
+            .replace(/\r\n/g, "\n")
+            .trim()
+            .slice(0, SHARE_EMAIL_SIGNATURE_MAX),
+          configured: true,
+        },
+      });
+      setSignatureSaved(true);
+      setSignatureEditing(false);
+      window.setTimeout(() => setSignatureSaved(false), 2500);
+    } catch (err) {
+      setSignatureError(
+        err instanceof Error ? err.message : "Could not save email signature"
+      );
+    } finally {
+      setSignatureSaving(false);
+    }
+  };
+
+  useRegisterSectionUnsavedChanges({
+    dirty: signatureDirty,
+    saving: signatureSaving,
+    enabled: isAdmin && signatureEditing,
+    label: "Unsaved email signature",
+    onSave: () => handleSignatureSave(),
+    onDiscard: () => {
+      discardSignature();
+      setSignatureEditing(false);
+      setSignatureError(null);
+    },
+    id: "settings-share-email-signature",
+  });
+
   const setAddr = (key: keyof CompanyAddress, value: string) =>
     setDraft((current) => ({
       ...current,
@@ -156,6 +223,7 @@ export function CompanyInformationSection() {
 
       {!isAdmin && <AdminLockNotice />}
       {error && <SettingsError message={error} />}
+      {signatureError && <SettingsError message={signatureError} />}
 
       <SettingsPanel
         title="Company information"
@@ -442,6 +510,78 @@ export function CompanyInformationSection() {
               </div>
             </div>
           </div>
+        )}
+      </SettingsPanel>
+
+      <SettingsPanel
+        title="Share email signature"
+        description="Sign-off used under “Thanks,” when you email a client store link."
+        action={
+          signatureEditing ? (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={signatureSaving}
+                onClick={() => {
+                  discardSignature();
+                  setSignatureEditing(false);
+                  setSignatureError(null);
+                }}
+              >
+                <X className="size-4" />
+                Cancel
+              </Button>
+              <SaveButton
+                dirty={signatureDirty}
+                saving={signatureSaving}
+                saved={signatureSaved}
+                disabled={!isAdmin}
+                onSave={() => void handleSignatureSave()}
+              />
+            </>
+          ) : (
+            <Button
+              size="sm"
+              disabled={!isAdmin}
+              onClick={() => setSignatureEditing(true)}
+            >
+              <Pencil className="size-4" />
+              {settings.shareEmail.configured ? "Edit signature" : "Set signature"}
+            </Button>
+          )
+        }
+      >
+        {signatureEditing ? (
+          <div className="space-y-2">
+            <Label htmlFor="share-email-signature">Signature</Label>
+            <Textarea
+              id="share-email-signature"
+              value={signatureDraft.signature}
+              onChange={(e) =>
+                setSignatureDraft((current) => ({
+                  ...current,
+                  signature: e.target.value.slice(0, SHARE_EMAIL_SIGNATURE_MAX),
+                }))
+              }
+              rows={4}
+              placeholder={"Alex Rivera\nPlus One Promo"}
+              className="font-mono text-[13px] leading-relaxed"
+            />
+            <p className="text-[12px] text-[#8a8a8a]">
+              {signatureDraft.signature.length}/{SHARE_EMAIL_SIGNATURE_MAX}{" "}
+              characters · appears after “Thanks,” on store share emails.
+            </p>
+          </div>
+        ) : settings.shareEmail.configured && settings.shareEmail.signature ? (
+          <pre className="whitespace-pre-wrap rounded-lg border border-[#ebebeb] bg-[#fafafa] px-3 py-3 font-sans text-[13px] leading-relaxed text-[#303030]">
+            {settings.shareEmail.signature}
+          </pre>
+        ) : (
+          <p className="text-[13px] text-[#8a8a8a]">
+            Not set yet. Share will use your name and shop name until you save a
+            custom signature.
+          </p>
         )}
       </SettingsPanel>
 

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { CustomerOrderDialog } from "@/components/customers/customer-order-dialog";
 import { CustomerBrandMarkFromRecord } from "@/components/customers/customer-brand-mark";
+import { publicWebsiteHref, websiteHostLabel } from "@/lib/brand-kit";
 import { CustomerShippingLocationsSection } from "@/components/customers/customer-shipping-locations-section";
 import { CustomerThirdPartyShippingSection } from "@/components/customers/customer-third-party-shipping-section";
 import { CustomerTaxExemptionSection } from "@/components/customers/customer-tax-exemption-section";
@@ -29,6 +30,7 @@ import { CustomerNotesSection } from "@/components/customers/customer-notes-sect
 import { suggestNextCustomerNumber } from "@/lib/customer-number";
 import { CustomerNegotiatedPricingSection } from "@/components/customers/customer-negotiated-pricing-section";
 import { CustomerFilesSection } from "@/components/customers/customer-files-section";
+import { CustomerArtworkLibrary } from "@/components/customers/customer-artwork-library";
 import { EditCustomerDialog } from "@/components/customers/edit-customer-dialog";
 import { CustomerActivityLauncher } from "@/components/customers/customer-activity-launcher";
 import { ReportsLauncher } from "@/components/reports/reports-launcher";
@@ -417,6 +419,39 @@ export function CustomerDetailView({ customerId }: { customerId: string }) {
                       ? ` · ${formatCustomerBillingAddress(customer)}`
                       : ""}
                   </p>
+                  {publicWebsiteHref(customer.website) || customer.brandKit ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-[#616161]">
+                      {publicWebsiteHref(customer.website) ? (
+                        <a
+                          href={publicWebsiteHref(customer.website) || undefined}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-medium text-[#303030] underline-offset-2 hover:underline"
+                        >
+                          {websiteHostLabel(publicWebsiteHref(customer.website) || "")}
+                        </a>
+                      ) : null}
+                      {customer.brandKit?.colors?.length ? (
+                        <span className="inline-flex items-center gap-1">
+                          {customer.brandKit.colors.slice(0, 5).map((color) => (
+                            <span
+                              key={color.hex}
+                              title={color.hex}
+                              className="size-3.5 rounded-sm border border-black/10"
+                              style={{ backgroundColor: color.hex }}
+                            />
+                          ))}
+                        </span>
+                      ) : null}
+                      {customer.brandKit?.fonts?.length ? (
+                        <span>
+                          {customer.brandKit.fonts
+                            .map((font) => font.family)
+                            .join(", ")}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -582,6 +617,8 @@ export function CustomerDetailView({ customerId }: { customerId: string }) {
             }
           />
         </div>
+
+        <CustomerArtworkLibrary customer={customer} />
 
         <div className="grid gap-4 lg:grid-cols-3 lg:gap-5">
           <div className="space-y-4 lg:col-span-1">

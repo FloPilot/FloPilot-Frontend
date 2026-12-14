@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AddressAutocompleteInput } from "@/components/address/address-autocomplete-input";
 import { Button } from "@/components/ui/button";
 import { CustomerBrandingFields } from "@/components/customers/customer-branding-fields";
+import { CustomerWebsiteBrandKit } from "@/components/customers/customer-website-brand-kit";
 import type { CustomerAccentKey } from "@/lib/production-customer-colors";
 import {
   CUSTOMER_ACCENT_OPTIONS,
@@ -123,7 +124,7 @@ export function AddCustomerDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl rounded-2xl p-0 gap-0 overflow-hidden max-h-[min(90vh,720px)] flex flex-col">
+      <DialogContent className="sm:max-w-2xl rounded-2xl p-0 gap-0 overflow-hidden max-h-[min(90vh,720px)] !flex min-h-0 flex-col">
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <DialogHeader className="px-8 pt-7 pb-5 border-b border-border shrink-0 text-left">
             <DialogTitle className="text-xl font-semibold text-brand-ink">
@@ -141,16 +142,29 @@ export function AddCustomerDialog({
             </p>
 
             <FormSection title="Brand identity" optional>
-              <CustomerBrandingFields
-                company={form.company}
-                logo={logo}
-                onLogoChange={setLogo}
-                accentColorKey={accentColorKey}
-                onAccentColorKeyChange={setAccentColorKey}
-                accentFallbackKey={accentSeed}
-                accentHint="Used on production boards and customer lists. A random color is picked when you open this form — it stays put while you type."
-                onError={setError}
-              />
+              <div className="space-y-4">
+                <CustomerWebsiteBrandKit
+                  id="customer-website"
+                  website={form.website ?? ""}
+                  brandKit={form.brandKit}
+                  onWebsiteChange={(value) => updateField("website", value)}
+                  onBrandKitChange={(kit) => updateField("brandKit", kit)}
+                  onPickLogo={setLogo}
+                  onPickAccent={(key) =>
+                    setAccentColorKey(key as CustomerAccentKey)
+                  }
+                />
+                <CustomerBrandingFields
+                  company={form.company}
+                  logo={logo}
+                  onLogoChange={setLogo}
+                  accentColorKey={accentColorKey}
+                  onAccentColorKeyChange={setAccentColorKey}
+                  accentFallbackKey={accentSeed}
+                  accentHint="Used on production boards and customer lists. A random color is picked when you open this form — it stays put while you type."
+                  onError={setError}
+                />
+              </div>
             </FormSection>
 
             <FormSection title="Account">

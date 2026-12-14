@@ -305,6 +305,8 @@ export function StoreProductEditor({
   onBindUnsavedActions,
   onLeaveBlocked,
   onSavingChange,
+  customerId,
+  customerLabel,
 }: {
   /** Catalog row this edit started from. Null for a new or unsaved copy. */
   product: ClientStoreProduct | null;
@@ -326,6 +328,9 @@ export function StoreProductEditor({
     actions: { save: () => Promise<void>; discard: () => void } | null
   ) => void;
   onLeaveBlocked?: () => void;
+  /** Store customer — their artwork library is offered in the mockup builder. */
+  customerId?: string | null;
+  customerLabel?: string | null;
 }) {
   const { getIdToken } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -2864,6 +2869,8 @@ export function StoreProductEditor({
         open={designStudioOpen}
         onOpenChange={setDesignStudioOpen}
         productName={draft.name}
+        customerId={customerId}
+        customerLabel={customerLabel}
         supplierLabel={
           draft.supplier ? supplierProviderLabel(draft.supplier) : null
         }

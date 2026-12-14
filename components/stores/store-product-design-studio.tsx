@@ -302,6 +302,9 @@ export const StoreProductDesignStudio = forwardRef<
     design?: ClientStoreProductDesign;
     /** Used as the Design Studio library name when creating a new file. */
     productName?: string;
+    /** Client-store customer. Their artwork library is offered first. */
+    customerId?: string | null;
+    customerLabel?: string | null;
     onVariantsChange: (next: ClientStoreColorVariant[]) => void;
     onDesignChange: (next: ClientStoreProductDesign) => void;
     onError: (message: string | null) => void;
@@ -315,6 +318,8 @@ export const StoreProductDesignStudio = forwardRef<
     variants,
     design: designProp,
     productName,
+    customerId,
+    customerLabel,
     onVariantsChange,
     onDesignChange,
     onError,
@@ -1273,7 +1278,7 @@ export const StoreProductDesignStudio = forwardRef<
                 onClick={() => setPickArtworkOpen(true)}
               >
                 <BookMarked className="size-3.5" />
-                From artwork library
+                {customerLabel ? `${customerLabel} artwork` : "From artwork library"}
               </Button>
               {selectedLayer ? (
                 <Button
@@ -1341,6 +1346,8 @@ export const StoreProductDesignStudio = forwardRef<
       <DesignStudioPickArtworkDialog
         open={pickArtworkOpen}
         onOpenChange={setPickArtworkOpen}
+        customerId={customerId}
+        customerLabel={customerLabel}
         onPick={handlePickLibraryArtwork}
       />
 

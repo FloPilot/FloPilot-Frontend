@@ -1,3 +1,4 @@
+import type { CustomerBrandKit } from "@/lib/brand-kit";
 import type { Customer, CustomerBillingAddress } from "@/types";
 
 export type NewCustomerInput = {
@@ -14,6 +15,8 @@ export type NewCustomerInput = {
   notes?: string;
   logoUrl?: string | null;
   accentColorKey?: string | null;
+  website?: string;
+  brandKit?: CustomerBrandKit | null;
 };
 
 export const US_STATES: { value: string; label: string }[] = [
@@ -259,5 +262,7 @@ export function buildCustomerFromInput(input: NewCustomerInput): Customer {
     notes: input.notes?.trim() || undefined,
     ...(input.logoUrl ? { logoUrl: input.logoUrl } : {}),
     ...(input.accentColorKey ? { accentColorKey: input.accentColorKey } : {}),
+    ...(input.website?.trim() ? { website: input.website.trim() } : {}),
+    ...(input.brandKit ? { brandKit: input.brandKit } : {}),
   };
 }

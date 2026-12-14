@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { AddressAutocompleteInput } from "@/components/address/address-autocomplete-input";
 import { CustomerBrandingFields } from "@/components/customers/customer-branding-fields";
+import { CustomerWebsiteBrandKit } from "@/components/customers/customer-website-brand-kit";
 import { normalizeAccentPickerValue } from "@/components/customers/customer-accent-picker";
 import type { CustomerAccentKey } from "@/lib/production-customer-colors";
 import {
@@ -56,6 +57,8 @@ function toForm(customer: Customer): EditForm {
     phone: customer.phone ?? "",
     ...billing,
     notes: customer.notes ?? "",
+    website: customer.website ?? "",
+    brandKit: customer.brandKit ?? null,
   };
 }
 
@@ -120,6 +123,8 @@ export function EditCustomerDialog({
         postalCode: billingAddress.postalCode,
         billingAddress,
         notes: form.notes?.trim() || "",
+        website: form.website?.trim() || "",
+        brandKit: form.brandKit ?? null,
         ...(logoChanged ? { logoUrl: logo ?? null } : {}),
         ...(accentChanged ? { accentColorKey: accentColorKey ?? null } : {}),
       });
@@ -135,7 +140,7 @@ export function EditCustomerDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl rounded-xl p-0 gap-0 overflow-hidden max-h-[min(90vh,720px)] flex flex-col">
+      <DialogContent className="sm:max-w-2xl rounded-xl p-0 gap-0 overflow-hidden max-h-[min(90vh,720px)] !flex min-h-0 flex-col">
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <DialogHeader className="shrink-0 border-b border-[#ebebeb] bg-[#fafafa] px-6 py-4 text-left">
             <DialogTitle className="text-[15px] font-semibold text-[#303030]">
@@ -153,15 +158,28 @@ export function EditCustomerDialog({
             </p>
 
             <FormSection title="Brand identity">
-              <CustomerBrandingFields
-                company={form.company}
-                customerId={customer.id}
-                logo={logo}
-                onLogoChange={setLogo}
-                accentColorKey={accentColorKey}
-                onAccentColorKeyChange={setAccentColorKey}
-                onError={setError}
-              />
+              <div className="space-y-4">
+                <CustomerWebsiteBrandKit
+                  id="edit-customer-website"
+                  website={form.website ?? ""}
+                  brandKit={form.brandKit}
+                  onWebsiteChange={(value) => updateField("website", value)}
+                  onBrandKitChange={(kit) => updateField("brandKit", kit)}
+                  onPickLogo={setLogo}
+                  onPickAccent={(key) =>
+                    setAccentColorKey(key as CustomerAccentKey)
+                  }
+                />
+                <CustomerBrandingFields
+                  company={form.company}
+                  customerId={customer.id}
+                  logo={logo}
+                  onLogoChange={setLogo}
+                  accentColorKey={accentColorKey}
+                  onAccentColorKeyChange={setAccentColorKey}
+                  onError={setError}
+                />
+              </div>
             </FormSection>
 
             <FormSection title="Account">

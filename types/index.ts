@@ -103,6 +103,10 @@ export interface Customer {
   logoUrl?: string;
   /** Production accent color key (blue, violet, emerald, etc.) — auto-assigned when unset */
   accentColorKey?: string;
+  /** Public website used to pull a brand kit. https URL. */
+  website?: string;
+  /** Logos, fonts, and colors read from the public website. */
+  brandKit?: import("@/lib/brand-kit").CustomerBrandKit | null;
   /** Soft-archived from active lists — admins can restore */
   archived?: boolean;
   archivedAt?: string;

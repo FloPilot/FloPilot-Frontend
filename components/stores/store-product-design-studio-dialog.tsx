@@ -40,6 +40,10 @@ import type {
 } from "@/lib/client-stores";
 import { useDesignStudioDesigns } from "@/lib/design-studio-cache";
 import {
+  mergeArtworkChoices,
+  useCustomerProductArtwork,
+} from "@/lib/customer-store-artwork";
+import {
   createArtLayer,
   normalizeArtLayers,
   syncPrimaryFromLayers,
@@ -178,7 +182,6 @@ function DesignThumb({
           <img
             src={preview}
             alt=""
-            crossOrigin="anonymous"
             className="h-full w-full object-contain"
           />
         ) : (
@@ -197,6 +200,62 @@ function DesignThumb({
   );
 }
 
+function LibraryDesignGroups({
+  designs,
+  customerId,
+  customerLabel,
+  selectedId,
+  onSelect,
+}: {
+  designs: SavedDesign[];
+  customerId?: string | null;
+  customerLabel?: string | null;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const customerRows = customerId
+    ? designs.filter((row) => row.customerId === customerId)
+    : [];
+  const otherRows = customerId
+    ? designs.filter((row) => row.customerId !== customerId)
+    : designs;
+  const groups = [
+    customerRows.length
+      ? { title: `${customerLabel || "Customer"} artwork`, rows: customerRows }
+      : null,
+    otherRows.length
+      ? {
+          title: customerRows.length ? "All designs" : "",
+          rows: otherRows,
+        }
+      : null,
+  ].filter(Boolean) as { title: string; rows: SavedDesign[] }[];
+
+  return (
+    <div className="space-y-5">
+      {groups.map((group) => (
+        <div key={group.title || "all"}>
+          {group.title ? (
+            <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
+              {group.title}
+            </p>
+          ) : null}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {group.rows.map((row) => (
+              <DesignThumb
+                key={row.id}
+                design={row}
+                selected={row.id === selectedId}
+                onSelect={() => onSelect(row.id)}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function StoreProductDesignStudioDialog({
   open,
   onOpenChange,
@@ -208,10 +267,14 @@ export function StoreProductDesignStudioDialog({
   onDesignChange,
   onError,
   onManageColors,
+  customerId,
+  customerLabel,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   productName?: string;
+  customerId?: string | null;
+  customerLabel?: string | null;
   /** e.g. "S&S" — shown when vendor blanks are available */
   supplierLabel?: string | null;
   variants: ClientStoreColorVariant[];
@@ -225,6 +288,15 @@ export function StoreProductDesignStudioDialog({
   const { getIdToken } = useAuth();
   const { designs, loading: libraryLoading, refresh } =
     useDesignStudioDesigns(getIdToken);
+  const productArtwork = useCustomerProductArtwork(
+    customerId,
+    open,
+    getIdToken
+  );
+  const catalog = useMemo(
+    () => mergeArtworkChoices(designs, productArtwork),
+    [designs, productArtwork]
+  );
 
   const [step, setStep] = useState<StudioStep>("chooser");
   const [query, setQuery] = useState("");
@@ -253,10 +325,19 @@ export function StoreProductDesignStudioDialog({
     return Boolean(design.artworkUrl || design.artworkCleanUrl);
   }, [design]);
 
+  const customerDesigns = useMemo(
+    () =>
+      customerId
+        ? catalog.filter((row) => row.customerId === customerId && !row.archived)
+        : [],
+    [customerId, catalog]
+  );
+
   const filteredDesigns = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return designs;
-    return designs.filter((row) => {
+    if (!q) return catalog.filter((row) => !row.archived);
+    return catalog.filter((row) => {
+      if (row.archived) return false;
       const hay = [
         row.name,
         row.locationLabel,
@@ -269,10 +350,10 @@ export function StoreProductDesignStudioDialog({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [designs, query]);
+  }, [catalog, query]);
 
   const selectedLibraryDesign =
-    designs.find((row) => row.id === selectedDesignId) || null;
+    catalog.find((row) => row.id === selectedDesignId) || null;
 
   const resolveOpenStep = (): StudioStep => {
     if (!hasColors) return "chooser";
@@ -372,16 +453,15 @@ export function StoreProductDesignStudioDialog({
     enterStudio();
   };
 
-  const applyLibraryDesign = () => {
-    if (!selectedLibraryDesign) return;
-    const next = clientDesignFromSaved(selectedLibraryDesign);
+  const applySavedDesign = (saved: SavedDesign) => {
+    const next = clientDesignFromSaved(saved);
     if (!next.artLayers?.length && !next.artworkUrl) {
       onError("That library design has no artwork to apply.");
       return;
     }
     onDesignChange({
       ...next,
-      libraryDesignId: selectedLibraryDesign.id,
+      libraryDesignId: saved.id,
     });
     onError(null);
     if (!hasColors) {
@@ -394,6 +474,11 @@ export function StoreProductDesignStudioDialog({
       return;
     }
     enterStudio();
+  };
+
+  const applyLibraryDesign = () => {
+    if (!selectedLibraryDesign) return;
+    applySavedDesign(selectedLibraryDesign);
   };
 
   const handleBlankFile = async (
@@ -507,6 +592,44 @@ export function StoreProductDesignStudioDialog({
         <div className="min-h-0 flex-1 overflow-y-auto">
           {step === "chooser" ? (
             <div className="mx-auto flex max-w-3xl flex-col gap-4 p-5 sm:p-8">
+              {customerDesigns.length > 0 ? (
+                <div className="rounded-2xl border border-[#e3e3e3] bg-white px-4 py-4">
+                  <p className="text-[13px] font-semibold text-[#303030]">
+                    {customerLabel || "Customer"} artwork
+                  </p>
+                  <p className={cn("mt-0.5", dashboardTaskDetailClass)}>
+                    Logos saved on this account. Pick one to place on the
+                    product.
+                  </p>
+                  <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+                    {customerDesigns.map((row) => (
+                      <button
+                        key={row.id}
+                        type="button"
+                        onClick={() => applySavedDesign(row)}
+                        className="w-24 shrink-0 overflow-hidden rounded-lg border border-[#e3e3e3] bg-[#fafafa] text-left hover:border-[#c9d7ef]"
+                      >
+                        <span className="flex h-16 items-center justify-center p-1.5">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={
+                              row.artwork?.previewUrl ||
+                              row.designMockup?.composedPreviewUrl ||
+                              ""
+                            }
+                            alt=""
+                            className="max-h-full max-w-full object-contain"
+                          />
+                        </span>
+                        <span className="block truncate px-1.5 py-1 text-[11px] font-medium text-[#303030]">
+                          {row.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               {!hasColors ? (
                 <DesignStudioBlankRequired
                   embedded
@@ -638,16 +761,13 @@ export function StoreProductDesignStudioDialog({
                     </Button>
                   </div>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {filteredDesigns.map((row) => (
-                      <DesignThumb
-                        key={row.id}
-                        design={row}
-                        selected={row.id === selectedDesignId}
-                        onSelect={() => setSelectedDesignId(row.id)}
-                      />
-                    ))}
-                  </div>
+                  <LibraryDesignGroups
+                    designs={filteredDesigns}
+                    customerId={customerId}
+                    customerLabel={customerLabel}
+                    selectedId={selectedDesignId}
+                    onSelect={setSelectedDesignId}
+                  />
                 )}
               </div>
               <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#ebebeb] px-5 py-3 sm:px-6">
@@ -791,6 +911,8 @@ export function StoreProductDesignStudioDialog({
                 variants={variants}
                 design={design}
                 productName={productName}
+                customerId={customerId}
+                customerLabel={customerLabel}
                 onVariantsChange={onVariantsChange}
                 onDesignChange={onDesignChange}
                 onError={onError}

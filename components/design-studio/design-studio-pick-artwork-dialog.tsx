@@ -14,6 +14,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { useDesignStudioDesigns } from "@/lib/design-studio-cache";
 import {
+  mergeArtworkChoices,
+  useCustomerProductArtwork,
+} from "@/lib/customer-store-artwork";
+import {
+  activeLayerUrl,
   createArtLayer,
   normalizeArtLayers,
   type DesignMockupArtLayer,
@@ -65,6 +70,27 @@ export function artLayersFromSavedDesign(
   return [];
 }
 
+/** URLs worth trying for a thumbnail, most specific art first. */
+function artworkDisplayUrls(design: SavedDesign): string[] {
+  const layers = artLayersFromSavedDesign(design);
+  const layer = layers[layers.length - 1];
+  const urls = [
+    layer ? activeLayerUrl(layer) : "",
+    layer?.url,
+    layer?.cleanUrl,
+    design.artwork?.previewUrl,
+    design.designMockup?.artworkUrl,
+    design.designMockup?.composedPreviewUrl,
+  ];
+  const seen = new Set<string>();
+  return urls.filter((url): url is string => {
+    const value = url?.trim();
+    if (!value || seen.has(value)) return false;
+    seen.add(value);
+    return true;
+  });
+}
+
 function ArtworkThumb({
   design,
   selected,
@@ -74,15 +100,11 @@ function ArtworkThumb({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const layers = artLayersFromSavedDesign(design);
-  const preview =
-    layers[layers.length - 1]?.cleanUrl ||
-    layers[layers.length - 1]?.url ||
-    design.artwork?.previewUrl ||
-    design.designMockup?.composedPreviewUrl ||
-    "";
+  const urls = artworkDisplayUrls(design);
+  const [urlIndex, setUrlIndex] = useState(0);
+  const preview = urls[urlIndex] || "";
   const bgColor = useImageBackgroundColor(preview || null);
-  const hasArt = layers.length > 0 || Boolean(design.artwork?.previewUrl);
+  const hasArt = urls.length > 0;
 
   return (
     <button
@@ -106,8 +128,12 @@ function ArtworkThumb({
           <img
             src={preview}
             alt=""
-            crossOrigin="anonymous"
             className="h-full w-full object-contain"
+            onError={() => {
+              setUrlIndex((index) =>
+                index + 1 < urls.length ? index + 1 : index
+              );
+            }}
           />
         ) : (
           <Shirt className="size-7 text-[#a3a3a3]" strokeWidth={1.5} />
@@ -129,16 +155,30 @@ export function DesignStudioPickArtworkDialog({
   open,
   onOpenChange,
   excludeDesignId,
+  customerId,
+  customerLabel,
   onPick,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Hide the design currently being edited. */
   excludeDesignId?: string | null;
+  /** When set, this customer's saved artwork is listed first. */
+  customerId?: string | null;
+  customerLabel?: string | null;
   onPick: (layers: DesignMockupArtLayer[], source: SavedDesign) => void;
 }) {
   const { getIdToken } = useAuth();
   const { designs, loading, refresh } = useDesignStudioDesigns(getIdToken);
+  const productArtwork = useCustomerProductArtwork(
+    customerId,
+    open,
+    getIdToken
+  );
+  const catalog = useMemo(
+    () => mergeArtworkChoices(designs, productArtwork),
+    [designs, productArtwork]
+  );
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -151,7 +191,7 @@ export function DesignStudioPickArtworkDialog({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return designs.filter((design) => {
+    return catalog.filter((design) => {
       if (excludeDesignId && design.id === excludeDesignId) return false;
       const layers = artLayersFromSavedDesign(design);
       if (layers.length === 0 && !design.artwork?.previewUrl) return false;
@@ -168,9 +208,15 @@ export function DesignStudioPickArtworkDialog({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [designs, excludeDesignId, query]);
+  }, [catalog, excludeDesignId, query]);
 
-  const selected = designs.find((design) => design.id === selectedId) || null;
+  const selected = catalog.find((design) => design.id === selectedId) || null;
+  const customerArtwork = customerId
+    ? filtered.filter((design) => design.customerId === customerId)
+    : [];
+  const otherArtwork = customerId
+    ? filtered.filter((design) => design.customerId !== customerId)
+    : filtered;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -181,8 +227,9 @@ export function DesignStudioPickArtworkDialog({
             Choose artwork
           </DialogTitle>
           <DialogDescription className="pt-1 text-[13px] text-[#8a8a8a]">
-            Pick art from your Design Studio / Artwork library and place it on
-            this blank. Saving keeps this as its own design file.
+            {customerLabel
+              ? `${customerLabel}'s logos are listed first. You can also pick from the rest of the artwork library.`
+              : "Pick art from your Design Studio / Artwork library and place it on this blank. Saving keeps this as its own design file."}
           </DialogDescription>
         </DialogHeader>
 
@@ -216,15 +263,43 @@ export function DesignStudioPickArtworkDialog({
               </p>
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {filtered.map((design) => (
-                <ArtworkThumb
-                  key={design.id}
-                  design={design}
-                  selected={design.id === selectedId}
-                  onSelect={() => setSelectedId(design.id)}
-                />
-              ))}
+            <div className="space-y-5">
+              {customerArtwork.length > 0 ? (
+                <div>
+                  <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
+                    {customerLabel || "Customer"} artwork
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {customerArtwork.map((design) => (
+                      <ArtworkThumb
+                        key={design.id}
+                        design={design}
+                        selected={design.id === selectedId}
+                        onSelect={() => setSelectedId(design.id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {otherArtwork.length > 0 ? (
+                <div>
+                  {customerArtwork.length > 0 ? (
+                    <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
+                      All artwork
+                    </p>
+                  ) : null}
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {otherArtwork.map((design) => (
+                      <ArtworkThumb
+                        key={design.id}
+                        design={design}
+                        selected={design.id === selectedId}
+                        onSelect={() => setSelectedId(design.id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </div>

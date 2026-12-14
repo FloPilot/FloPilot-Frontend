@@ -24,14 +24,29 @@ export function defaultClientStoreShareSubject(input: {
   }
 }
 
+export function resolveClientStoreShareSignature(input: {
+  signature?: string;
+  signatureConfigured?: boolean;
+  senderName?: string;
+  shopName?: string;
+}): string {
+  if (input.signatureConfigured) {
+    const custom = String(input.signature || "").replace(/\r\n/g, "\n").trim();
+    if (custom) return custom;
+  }
+  return [input.senderName, input.shopName].filter(Boolean).join("\n");
+}
+
 export function defaultClientStoreShareMessage(input: {
   mode?: ClientStoreMode | string;
   senderName?: string;
   shopName?: string;
   storeName: string;
   company?: string;
+  signature?: string;
+  signatureConfigured?: boolean;
 }): string {
-  const sign = [input.senderName, input.shopName].filter(Boolean).join("\n");
+  const sign = resolveClientStoreShareSignature(input);
   const label = input.company || input.storeName || "your store";
   let body: string;
   switch (String(input.mode || "order")) {
